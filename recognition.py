@@ -1,0 +1,492 @@
+from functools import lru_cache
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import json
+import difflib
+
+import cv2 as cv
+import numpy as np
+from PIL import Image, ImageOps
+from tesserocr import PyTessBaseAPI, PSM
+
+ROOT = Path(__file__).resolve().parent
+ITEMS = json.loads((ROOT / 'items.json').read_text('utf8'))
+ITEMS.update(gift1='Огромный подарок', gift2='Большой подарок')
+NAMES = sorted(set(ITEMS.values()))
+COUNT = re.compile(r'(?<![.,0-9])(\d{1,7})\s*[xх×ХX]|[xх×ХX]\s*(\d{1,7})\b')
+
+
+def norm(s):
+    return re.sub('[^0-9а-яa-z]', '', s.lower().replace('ё', 'е'))
+
+
+def number(s):
+    match = COUNT.search(s)
+    if match:
+        return int(match[1] or match[2]) or None
+
+
+def occupied(tile):
+    # Reject empty cells and the thin rules along their edges.
+    h, w = tile.shape[:2]
+    if min(w, h) < 14:
+        return False
+    inner = tile[3:-3, 3:-3]
+    gray = cv.cvtColor(inner, cv.COLOR_RGB2GRAY)
+    return np.count_nonzero(gray > 110) >= 12 or gray.std() > 12
+
+
+def strips(gray):
+    # A thin, partially broken line can still delimit two cells.
+    dark = (gray < 25).mean(axis=0)
+    indices = np.flatnonzero(dark > .74)
+    cuts = [0]
+    for group in np.split(indices, np.where(np.diff(indices) > 2)[0]+1):
+        if len(group) and len(group) <= 7:
+            cuts.append(int(np.median(group)))
+    cuts.append(gray.shape[1])
+    return [(a,b) for a,b in zip(cuts,cuts[1:]) if b-a >= 27]
+
+
+def variable_boxes(im, gray):
+    # Split on real separators even if an item occupies several inventory slots.
+    # After each cut a partial separator may span the full width of a subregion.
+    boxes = []
+    pending = [(0, 0, gray.shape[1], gray.shape[0])]
+    while pending:
+        l,t,r,b = pending.pop()
+        region = gray[t:b,l:r]
+        columns = strips(region)
+        rows = strips(region.T)
+        if len(columns) > 1:
+            pending.extend((l+x,t,l+y,b) for x,y in columns)
+        elif len(rows) > 1:
+            pending.extend((l,t+x,r,t+y) for x,y in rows)
+        else:
+            if columns:
+                l,r = l+columns[0][0], l+columns[0][1]
+            if rows:
+                t,b = t+rows[0][0], t+rows[0][1]
+            if occupied(im[t:b,l:r]):
+                boxes.append((l,t,r-l,b-t))
+    if len(boxes) > 1:
+        return sorted(boxes,key=lambda box:(round(box[1]/12),box[0]))
+
+
+def grid_boxes(im, manual=None):
+    if manual:
+        if isinstance(manual[0],int):
+            cols, rows = manual
+            xs = np.linspace(0, im.shape[1], cols+1).round().astype(int).tolist()
+            ys = np.linspace(0, im.shape[0], rows+1).round().astype(int).tolist()
+        else:
+            xs,ys = manual
+        return [(l,t,r-l,b-t) for t,b in zip(ys,ys[1:]) for l,r in zip(xs,xs[1:])
+                if occupied(im[t:b,l:r])]
+    gray = cv.cvtColor(im,cv.COLOR_RGB2GRAY)
+    columns = strips(gray)
+    if len(columns) < 3:
+        return variable_boxes(im,gray)
+    widths = [b-a for a,b in columns]
+    pitch = np.median(widths)
+    columns = [(a,b) for a,b in columns if b-a > pitch*.48 or (a>0 and b<gray.shape[1])]
+    if not 30 <= pitch <= 300 or any(abs(b-a-pitch) > .14*pitch for a,b in columns):
+        return variable_boxes(im,gray)
+    cells = []
+    step = pitch*76/74
+    for l,r in columns:
+        strip = gray[:,l+3:r-3]
+        # Merge a dark rule with its adjacent quality / weight border.
+        density = np.maximum((strip < 17).mean(1), (strip > 102).mean(1))
+        cuts = [0]
+        for y in np.flatnonzero(density > .69):
+            y = int(y)
+            if y < step*.24:
+                cuts[0] = y
+            elif y-cuts[-1] > step*.68:
+                cuts.append(y)
+            elif y-cuts[-1] < 5:
+                cuts[-1] = y
+        if gray.shape[0]-cuts[-1] >= .56*step:
+            cuts.append(gray.shape[0])
+        for t,b in zip(cuts,cuts[1:]):
+            # Only split a tall cell when a second quantity is visible.
+            rows = max(1,round((b-t)/step))
+            if rows > 1:
+                parts = np.linspace(t,b,rows+1).round().astype(int).tolist()
+                marks = [np.count_nonzero(strip[a+3:a+round(.28*step),-round(.58*pitch):] > 145)
+                         for a in parts[:-1]]
+                if sum(n>=13 for n in marks)<2:
+                    parts = [t,b]
+            else:
+                parts = [t,b]
+            for top,bottom in zip(parts,parts[1:]):
+                if occupied(im[top:bottom,l:r]):
+                    cells.append((l,top,r-l,bottom-top))
+    return sorted(cells,key=lambda box:(round(box[1]/12),box[0])) or None
+
+
+def tight_counter(tile):
+    # Isolate the right-aligned pale digits, excluding long rarity lines.
+    h,w = tile.shape[:2]
+    crop = tile[:max(10,round(h*.33)), max(0,w-max(60,round(h*.82))):]
+    mask = ((crop.min(2) > 119) & (np.ptp(crop,axis=2) < 52)).astype('uint8')
+    mask[mask.mean(1) > .67] = 0
+    stats = cv.connectedComponentsWithStats(mask,connectivity=8)[2][1:]
+    glyphs = [(x,y,a,b) for x,y,a,b,n in stats.tolist()
+              if 3 <= b <= max(18,h*.23) and a <= 1.65*b and n >= 4]
+    if not glyphs:
+        return
+    x,y,a,b = max(glyphs,key=lambda g:g[0]+g[2])
+    if mask.shape[1]-x-a > max(10,w*.12):
+        return
+    group = [g for g in glyphs if abs(g[1]+g[3]-y-b) <= max(3,b*.38)]
+    left = x
+    for gx,gy,gw,gh in sorted(group,reverse=True):
+        if left-gx-gw > max(4,b*.65):
+            break
+        left = min(gx,left)
+    if left == x and a < b*1.1:
+        return
+    top = min(g[1] for g in group if g[0]>=left)
+    bottom = max(g[1]+g[3] for g in group if g[0]>=left)
+    return crop[max(0,top-1):bottom+1,max(0,left-1):x+a+1]
+
+
+def cards(im):
+    gray = cv.cvtColor(im, cv.COLOR_RGB2GRAY)
+    best = []
+    for threshold in (12, 19, 25):
+        mask = (gray > threshold).astype('uint8')
+        stats = cv.connectedComponentsWithStats(mask, connectivity=4)[2][1:]
+        boxes = []
+        for x, y, w, h, area in stats.tolist():
+            if min(w, h) < 30 or max(w/h, h/w) > 5 or area < w*h*.61:
+                continue
+            if w*h > gray.size*.95:
+                continue
+            roi = gray[y:y+h, x:x+w]
+            if np.sum(roi > 110) >= 16 or roi.std() > 13:
+                boxes.append((x, y, w, h))
+        if len(boxes) > len(best):
+            best = boxes
+    return sorted(best, key=lambda b: (round(b[1]/10), b[0]))
+
+
+def text_image(im):
+    a = cv.cvtColor(im, cv.COLOR_RGB2GRAY)
+    zoom = min(4, 5000/max(a.shape))
+    a = cv.resize(a, None, fx=zoom, fy=zoom, interpolation=cv.INTER_CUBIC)
+    if np.median(a) < 135:
+        a = 255-a
+    contrast = np.clip((a.astype(float)-65)*1.6, 0, 255).astype('uint8')
+    return ImageOps.expand(Image.fromarray(contrast), 12, 255)
+
+
+def signature(tile):
+    # Exclude changing count, weight, frame and corner badges.
+    image = cv.resize(tile, (48, 48), interpolation=cv.INTER_AREA)
+    return image[11:37, 5:43].astype(np.float32)
+
+
+def similar(tile, samples):
+    current = signature(tile)
+    if current.std() < 5:
+        return None
+    h, w = tile.shape[:2]
+    by_name = {}
+    for name, aspect, saved, _ in samples:
+        if abs(w/h/aspect-1) > .14:
+            continue
+        error = np.mean(np.abs(current-saved))
+        by_name[name] = min(error, by_name.get(name, 255))
+    ranked = sorted(by_name, key=by_name.get)
+    if not ranked or by_name[ranked[0]] > 12:
+        return None
+    if len(ranked) > 1 and by_name[ranked[1]]-by_name[ranked[0]] < 2:
+        return None
+    return ranked[0]
+
+
+def find_saved(im, samples, boxes):
+    # Recover learned cards even where the screenshot lacks closed cell borders.
+    if not samples:
+        return boxes
+    heights = [h for _, _, _, h in boxes]
+    gray = cv.cvtColor(im, cv.COLOR_RGB2GRAY)
+    candidates = []
+    for name, _, _, original in samples:
+        h, w = original.shape[:2]
+        if h < 20 or w < 20:
+            continue
+        if heights and len(boxes) > 2:
+            scales = [1]
+        else:
+            scales = [1, .8, 1.25, 1.5]
+        for scale in scales:
+            width, height = round(w*scale), round(h*scale)
+            if width > im.shape[1]+4 or height > im.shape[0]+4:
+                continue
+            left, top = width//8, height//4
+            tile = cv.resize(original,(width,height))
+            ref = cv.cvtColor(tile[top:height-top,left:width-left],cv.COLOR_RGB2GRAY)
+            if ref.std() < 7:
+                continue
+            scores = cv.matchTemplate(gray,ref,cv.TM_CCOEFF_NORMED)
+            peaks = (scores > .94) & (scores == cv.dilate(scores, np.ones((9,9),np.uint8)))
+            for y,x in np.argwhere(peaks)[:250]:
+                l = max(0,int(x)-left)
+                t = max(0,int(y)-top)
+                crop = im[t:t+height,l:l+width]
+                if similar(crop,samples) == name:
+                    candidates.append((float(scores[y,x]),(l,t,crop.shape[1],crop.shape[0])))
+    for _,box in sorted(candidates,reverse=True):
+        if not any(overlaps(existing,box) for existing in boxes):
+            boxes.append(box)
+    return sorted(boxes,key=lambda box:(round(box[1]/10),box[0]))
+
+
+def overlaps(a,b):
+    x,y,w,h = a
+    l,t,u,v = b
+    area = max(0,min(x+w,l+u)-max(x,l))*max(0,min(y+h,t+v)-max(y,t))
+    return area > .65*min(w*h,u*v)
+
+
+@dataclass
+class Stack:
+    image: Image.Image
+    name: str
+    qty: int | None
+    source: str
+    box: tuple
+    candidates: tuple = ()
+
+
+def stack_picture(stack):
+    # Preserve the projectile tip and the colour of the ammo badge.
+    # Mask numbers, weight and the thin coloured frame.
+    thumb = cv.resize(np.asarray(stack.image), (48,48), interpolation=cv.INTER_AREA)
+    picture = thumb.astype(np.float32)
+    background = np.median(picture[4:38,2:46],axis=(0,1))
+    picture -= background
+    picture[:3] = 0
+    picture[:15,18:] = 0
+    picture[37:] = 0
+    picture[:,:3] = 0
+    picture[:,45:] = 0
+    return picture
+
+
+def identical_art(first, second):
+    if first.std() < 5 or second.std() < 5:
+        return False
+    # Compare only the shared central region and allow a small crop offset.
+    reference = first[2:-2,2:-2]
+    scores = cv.matchTemplate(second,reference,cv.TM_CCORR_NORMED)
+    _,score,_,(x,y) = cv.minMaxLoc(scores)
+    if score < .969:
+        return False
+    delta = np.abs(reference-second[y:y+44,x:x+44])
+    return np.count_nonzero(delta.max(axis=2)>45) <= 12
+
+
+def group_stacks(stacks):
+    # Confirmed names take precedence. An unknown image must match a single
+    # named type unambiguously before it can inherit a saved unit price.
+    pictures = {}
+    representatives = []
+    matches = {}
+    if any(not s.name for s in stacks):
+        for i, stack in enumerate(stacks):
+            pictures[i] = stack_picture(stack)
+            width,height = stack.image.size
+            for index in representatives:
+                w,h = stacks[index].image.size
+                if abs(width*h/(height*w)-1) > .09:
+                    continue
+                if identical_art(pictures[index], pictures[i]):
+                    matches[index].append(i)
+                    break
+            else:
+                representatives.append(i)
+                matches[i] = [i]
+    visual_keys = {}
+    for representative, indices in matches.items():
+        names = {stacks[i].name for i in indices if stacks[i].name}
+        for i in indices:
+            stack = stacks[i]
+            if stack.name:
+                continue
+            if len(names)==1:
+                name = next(iter(names))
+                if not stack.candidates or name in stack.candidates:
+                    stack.name = name
+                    stack.source = 'Та же иконка'
+                    stack.candidates = ()
+                    continue
+            visual_keys[i] = representative
+    groups = {}
+    for i,stack in enumerate(stacks):
+        groups.setdefault(stack.name or visual_keys[i],[]).append(i)
+    return list(groups.values())
+
+
+def read(engine, pic, mode=PSM.SINGLE_LINE):
+    engine.SetPageSegMode(mode)
+    engine.SetImage(text_image(pic))
+    return engine.GetUTF8Text().strip()
+
+
+def count(tile, digits):
+    h, w = tile.shape[:2]
+    corner = tight_counter(tile)
+    guesses = []
+    if corner is not None:
+        # White numerals are bright in all three channels, unlike coloured artwork.
+        if np.ptp(corner, axis=2).max() > 35:
+            neutral = np.repeat(corner.min(axis=2,keepdims=True),3,axis=2)
+            value = number(read(digits,neutral,PSM.SINGLE_LINE))
+            if value:
+                confidence = digits.MeanTextConf()
+                if confidence >= 80:
+                    return value
+                guesses.append((confidence,value))
+        for mode in (PSM.SINGLE_LINE, PSM.SINGLE_WORD):
+            value = number(read(digits, corner, mode))
+            if value:
+                confidence = digits.MeanTextConf()
+                if confidence >= 80:
+                    return value
+                guesses.append((confidence,value))
+    heights = [round(min(w,h)*.16)+2, 22, 16, 32]
+    for height in dict.fromkeys(min(h//3, v) for v in heights):
+        corner = tile[:height, max(0, w-max(58, height*3)):]
+        value = number(read(digits, corner))
+        if value:
+            confidence = digits.MeanTextConf()
+            if confidence >= 80:
+                return value
+            guesses.append((confidence,value))
+    if guesses:
+        return max(guesses,key=lambda pair:pair[0])[1]
+    return None
+
+
+def icon_vector(images):
+    # Compare colour and silhouette in the area least affected by UI text.
+    middle = images[:, 7:25, 3:29].astype(np.float32)
+    middle[:, :6, :4] = 33
+    flat = (middle - 33).reshape(len(images), -1)
+    lengths = np.sqrt(np.einsum('ij,ij->i',flat,flat))
+    return np.ascontiguousarray(flat / np.maximum(lengths[:,None], 1))
+
+
+@lru_cache(maxsize=1)
+def icon_index():
+    with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+        names = [ITEMS[key] for key in data['ids']]
+        icons = data['images']
+    return names, icons, icon_vector(icons)
+
+
+def identify_icon(tile):
+    names, icons, index = icon_index()
+    pic = cv.resize(tile,(32,32),interpolation=cv.INTER_AREA)
+    if pic[7:25,3:29].std() < 7:
+        return '', ()
+    # Remove small bright labels from the shortlist search, preserving light icons.
+    query = pic.copy()
+    bright = query.min(axis=2)>156
+    if bright.mean()<.14:
+        query[bright] = 33
+    vector = icon_vector(query[None])[0]
+    rough = np.einsum('ij,j->i',index,vector)
+    top = np.argpartition(rough,-48)[-48:]
+    # Re-score the shortlist, allowing a one-pixel shift from the capture border.
+    keep = np.ones((18,26),bool)
+    keep[:6,:4] = False
+    if bright.mean()<.14:
+        keep &= ~bright[7:25,3:29]
+    target = pic[7:25,3:29][keep].astype(np.float32).ravel()-33
+    length = np.linalg.norm(target)
+    if length < 100:
+        return '', ()
+    target /= length
+    selected = icons[top]
+    best = np.zeros(len(top),np.float32)
+    for dy in (-1,0,1):
+        for dx in (-1,0,1):
+            area = selected[:,7+dy:25+dy,3+dx:29+dx]
+            data = area[:,keep].reshape(len(top),-1).astype(np.float32)-33
+            scores = np.einsum('ij,j->i',data,target)/np.maximum(np.sqrt(np.einsum('ij,ij->i',data,data)),1)
+            np.maximum(best,scores,out=best)
+    ranked = {}
+    for i,score in zip(top,best):
+        name = names[i]
+        ranked[name] = max(score,ranked.get(name,0))
+    choices = sorted(ranked,key=ranked.get,reverse=True)
+    first = choices[0]
+    runner_up = ranked[choices[1]] if len(choices)>1 else 0
+    if ranked[first] >= .94 and ranked[first]-runner_up >= .012:
+        return first, ()
+    candidates = tuple(n for n in choices[:5] if ranked[n]>=.76 and ranked[n]>=ranked[first]-.09)
+    return '', candidates
+
+
+def scan(image, prices, samples, single=False, grid=None):
+    im = np.asarray(image.convert('RGB'))
+    catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
+    # Limit fuzzy comparisons to strings of comparable length.
+    by_length = {}
+    for key in catalog:
+        by_length.setdefault(len(key), []).append(key)
+    if single:
+        boxes = []
+    elif grid:
+        boxes = grid_boxes(im, grid)
+        if not boxes:
+            return []
+    else:
+        boxes = grid_boxes(im)
+        if boxes is None:
+            boxes = find_saved(im, samples, cards(im))
+    if not boxes:
+        boxes = [(0, 0, image.width, image.height)]
+    result = []
+    with PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='rus+eng') as api, \
+         PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='eng') as digits:
+        digits.SetVariable('tessedit_char_whitelist', '0123456789xX')
+        for x, y, w, h in boxes:
+            tile = im[y:y+h, x:x+w]
+            candidates = ()
+            name = similar(tile, samples)
+            method = 'Мой образец'
+            qty = count(tile, digits)
+            if not name or not qty:
+                lines = read(api, tile, PSM.SPARSE_TEXT).splitlines()
+                qty = qty or number(' '.join(lines))
+                if not name and h >= 90:
+                    lines.append(read(api, tile[round(h*.15):round(h*.32)]))
+                words = [norm(COUNT.sub('', line)) for line in lines]
+                if not name:
+                    name = next((catalog[s] for s in words if len(s)>=3 and s in catalog), '')
+                    method = 'Название'
+                if not name:
+                    name,candidates = identify_icon(tile)
+                    method = 'Иконка' if name else 'Неизвестный предмет'
+                if not name:
+                    for word in words:
+                        if len(word) < 6:
+                            continue
+                        pool = (key for size in range(len(word)-2,len(word)+3)
+                                for key in by_length.get(size,()))
+                        closest = difflib.get_close_matches(word, pool, n=2, cutoff=.86)
+                        if len(closest)==1 and (not candidates or catalog[closest[0]] in candidates):
+                            name = catalog[closest[0]]
+                            method = 'Похожее название'
+                            candidates = ()
+                            break
+            result.append(Stack(Image.fromarray(tile), name, qty, method, (x,y,w,h), candidates))
+    return result
