@@ -456,10 +456,62 @@ def read(engine, pic, mode=PSM.SINGLE_LINE):
     return engine.GetUTF8Text().strip()
 
 
+def counter_on_art(tile):
+    # A bright fold or highlight adjoining the digits can look like a leading
+    # digit to grayscale OCR. Text is neutral even on a coloured inventory icon.
+    h, w = tile.shape[:2]
+    band = tile[:max(14, round(min(h,w)*.29)), -round(w*.72):]
+    light = band.min(axis=2).astype(np.int16)
+    chroma = np.ptp(band, axis=2).astype(np.int16)
+    if np.count_nonzero((light > 90) & (chroma > 15)) < 6:
+        return
+    ink = light - 3*chroma
+    # Ignore the top rarity rule, regardless of its colour.
+    ink[(ink > 108).mean(axis=1) > .72] = 0
+    mask = ink > 103
+    mask[:max(1, round(len(mask)*.06))] = False
+    columns = np.flatnonzero(mask.any(axis=0))
+    if not columns.size or mask.shape[1]-columns[-1] > max(9, len(mask)*.52):
+        return
+    # Keep the entire right-aligned run, including thin or broken leading ones.
+    gaps = np.flatnonzero(np.diff(columns) > max(5, len(mask)*.28))
+    left = columns[gaps[-1]+1] if gaps.size else columns[0]
+    right = columns[-1]+1
+    rows = np.flatnonzero(mask[:,left:right].any(axis=1))
+    top, bottom = rows[0], rows[-1]+1
+    if bottom-top < 5 or right-left < 6 or left == 0:
+        return
+    area = ink[max(0,top-1):bottom+1, max(0,left-1):right+1]
+    clean = np.clip((area-90)*1.8+30, 20, 255).astype(np.uint8)
+    return np.repeat(clean[:,:,None], 3, axis=2)
+
+
 def count(tile, digits):
     h, w = tile.shape[:2]
-    corner = tight_counter(tile)
     guesses = []
+    clean = counter_on_art(tile)
+    if clean is not None:
+        # Keep the whole counter together. A second size helps when Tesseract
+        # drops slender characters or the multiplication sign on scaled UI.
+        ch, cw = clean.shape[:2]
+        scaled = cv.resize(clean, (max(1, round(cw*13/ch)), 13), interpolation=cv.INTER_CUBIC)
+        for pic, mode in ((clean, PSM.SINGLE_LINE), (clean, PSM.SINGLE_WORD),
+                          (scaled, PSM.SINGLE_LINE)):
+            text = read(digits, pic, mode)
+            value = number(text)
+            if value and COUNT.fullmatch(text):
+                confidence = digits.MeanTextConf()
+                if confidence >= 75:
+                    return value
+                guesses.append((confidence, value))
+        if guesses:
+            # Small gaps inside a number can split off its leading digits in
+            # tight_counter. Prefer the complete run if its width fits.
+            plausible = [(conf, val) for conf, val in guesses
+                         if .53 <= (cw-2)/((ch-2)*(len(str(val))+1)) <= 1.03]
+            if plausible:
+                return max(plausible, key=lambda pair: pair[0])[1]
+    corner = tight_counter(tile)
     if corner is not None:
         # White numerals are bright in all three channels, unlike coloured artwork.
         if np.ptp(corner, axis=2).max() > 35:
