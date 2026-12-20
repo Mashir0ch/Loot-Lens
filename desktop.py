@@ -145,7 +145,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.4')
+        root.title('Loot Lens 2.5')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()

@@ -74,6 +74,120 @@ def variable_boxes(im, gray):
         return sorted(boxes,key=lambda box:(round(box[1]/12),box[0]))
 
 
+def rule_mask(gray):
+    # A border is a narrow dark or light line between two background regions.
+    values = gray.astype(np.int16)
+    middle = values[:,2:-2]
+    left, right = values[:,:-4], values[:,4:]
+    mask = np.zeros_like(gray,dtype=bool)
+    mask[:,2:-2] = (((middle < 26) & (middle+9 < np.minimum(left,right))) |
+                    ((middle > 100) & (middle-45 > np.maximum(left,right))))
+    return mask
+
+
+def lattice_edges(mask):
+    support = mask.mean(axis=0)
+    peaks = np.flatnonzero(support >= .27)
+    if not peaks.size:
+        return None
+    lines = []
+    for cluster in np.split(peaks,np.flatnonzero(np.diff(peaks)>3)+1):
+        if len(cluster)<=5:
+            lines.append(int(cluster[support[cluster].argmax()]))
+    if len(lines)<2:
+        return None
+    # Cropping exactly along the outer boundaries hides those two rules.
+    # Treat crop edges as weak evidence only when the inner lines agree.
+    support = np.append(support,0.0)
+    if lines[0]>=30:
+        support[0] = .08
+        lines.insert(0,0)
+    if len(support)-1-lines[-1]>=30:
+        support[-1] = .08
+        lines.append(len(support)-1)
+    # Prefer the largest pitch supported by multiple consecutive grid lines.
+    best = None
+    for start, stop in zip(lines,lines[1:]):
+        step = stop-start
+        if not 30<=step<=240:
+            continue
+        indices = np.rint((np.array(lines)-start)/step).astype(int)
+        fit = np.abs(np.array(lines)-start-indices*step) <= max(3,step*.055)
+        matched = np.array(lines)[fit]
+        if len(matched)<3 or np.count_nonzero(support[matched]>.25)<2:
+            continue
+        score = sum(support[matched]) + .03*len(matched)
+        if best is None or score>best[0]:
+            best = score,matched,indices[fit]
+    if best is None:
+        return None
+    _,matched,indices = best
+    pitch = (matched[-1]-matched[0])/(indices[-1]-indices[0])
+    edges = [0]
+    for i in range(indices[0],indices[-1]+1):
+        expected = round(matched[0]+pitch*(i-indices[0]))
+        lo,hi = max(0,expected-3),min(len(support),expected+4)
+        line = lo+int(support[lo:hi].argmax())
+        edges.append(line if support[line]>.10 else expected)
+    edges.append(len(support)-1)
+    return edges,pitch
+
+
+def local_cards(im,gray):
+    # A separator may stop at a larger item. Test each side of each slot
+    # locally before combining slots into rectangular inventory cards.
+    if min(gray.shape)<82:
+        return None
+    vertical = rule_mask(gray)
+    horizontal = rule_mask(gray.T)
+    across,down = lattice_edges(vertical),lattice_edges(horizontal)
+    if across is None or down is None:
+        return None
+    xs,dx = across
+    ys,dy = down
+    if abs(dx/dy-74/76)>.095:
+        return None
+    if max(np.diff(xs))>1.3*dx or max(np.diff(ys))>1.3*dy:
+        return None
+    slots = {(i,j) for i in range(len(xs)-1) for j in range(len(ys)-1)
+             if xs[i+1]-xs[i]>.66*dx and ys[j+1]-ys[j]>.66*dy}
+
+    def separated(mask,at,start,end):
+        segment = mask[start+4:end-4,max(0,at-2):at+3]
+        return segment.mean(axis=0).max()>.54
+
+    boxes = []
+    wide = False
+    while slots:
+        pending = [slots.pop()]
+        region = set(pending)
+        while pending:
+            i,j = pending.pop()
+            for a,b in ((i-1,j),(i+1,j),(i,j-1),(i,j+1)):
+                if (a,b) not in slots:
+                    continue
+                if i!=a:
+                    border = separated(vertical,xs[max(i,a)],ys[j],ys[j+1])
+                else:
+                    border = separated(horizontal,ys[max(j,b)],xs[i],xs[i+1])
+                if not border:
+                    slots.remove((a,b))
+                    pending.append((a,b))
+                    region.add((a,b))
+        cols,rows = zip(*region)
+        width = max(cols)-min(cols)+1
+        height = max(rows)-min(rows)+1
+        if width*height != len(region):
+            return None
+        l,r = xs[min(cols)],xs[max(cols)+1]
+        t,b = ys[min(rows)],ys[max(rows)+1]
+        if occupied(im[t:b,l:r]):
+            boxes.append((l,t,r-l,b-t))
+            wide |= width>1
+    if wide and boxes:
+        return sorted(boxes,key=lambda box:(box[1],box[0]))
+
+
 def grid_boxes(im, manual=None):
     if manual:
         if isinstance(manual[0],int):
@@ -85,6 +199,9 @@ def grid_boxes(im, manual=None):
         return [(l,t,r-l,b-t) for t,b in zip(ys,ys[1:]) for l,r in zip(xs,xs[1:])
                 if occupied(im[t:b,l:r])]
     gray = cv.cvtColor(im,cv.COLOR_RGB2GRAY)
+    local = local_cards(im,gray)
+    if local:
+        return local
     columns = strips(gray)
     if len(columns) < 3:
         return variable_boxes(im,gray)
@@ -468,7 +585,13 @@ def scan(image, prices, samples, single=False, grid=None):
                 lines = read(api, tile, PSM.SPARSE_TEXT).splitlines()
                 qty = qty or number(' '.join(lines))
                 if not name and h >= 90:
-                    lines.append(read(api, tile[round(h*.15):round(h*.32)]))
+                    # Lift neutral title text off the item artwork beneath it.
+                    band = tile[round(h*.165):round(h*.31)]
+                    light = band.min(axis=2).astype(np.int16)
+                    title = np.clip((light-145)*3+110,0,255).astype(np.uint8)
+                    lines.insert(0,read(api,np.repeat(title[:,:,None],3,axis=2)))
+                    if norm(lines[0]) not in catalog:
+                        lines.append(read(api, tile[round(h*.15):round(h*.32)]))
                 words = [norm(COUNT.sub('', line)) for line in lines]
                 if not name:
                     name = next((catalog[s] for s in words if len(s)>=3 and s in catalog), '')
