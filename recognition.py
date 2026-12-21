@@ -604,6 +604,38 @@ def identify_icon(tile):
     return '', candidates
 
 
+# Unit weight verified on the five gift cards. Do not extrapolate to other loot.
+GIFT_NAMES = {'скромныйподарок', 'маленькийподарок', 'обычныйподарок',
+              'большойподарок', 'огромныйподарок'}
+
+
+def gift_quantity(tile, api, digits, tall=False):
+    h, w = tile.shape[:2]
+    # The weight label has the same font on one- and two-slot cards.
+    unit = min(h, w*76/74)
+    if tall:
+        unit = h/2
+    strip = tile[h-round(unit*.23):h-round(unit*.04),round(unit*.035):round(unit*.70)]
+    if min(strip.shape[:2]) < 5:
+        return
+    a = strip.astype(np.int16)
+    ink = a.min(2) - np.ptp(a,axis=2)*3
+    clean = np.repeat(np.clip((ink-86)*1.8+30,20,255).astype('uint8')[:,:,None],3,axis=2)
+    for pic in (clean, strip):
+        text = read(api, pic).lower().replace(' ', '')
+        match = re.fullmatch(r'([2468]00)г|([0-9]{1,4})(?:[,.]([2468]))?кг', text)
+        if not match:
+            continue
+        grams, kg, fraction = match.groups()
+        # Require a second independent reading of the numeric part.
+        check = read(digits, pic)
+        if (kg and not fraction) or check != (grams or kg+(fraction or '')):
+            continue
+        if grams:
+            return int(grams)//200
+        return int(kg)*5 + int(fraction or 0)//2 or None
+
+
 def scan(image, prices, samples, single=False, grid=None):
     im = np.asarray(image.convert('RGB'))
     catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
@@ -663,5 +695,10 @@ def scan(image, prices, samples, single=False, grid=None):
                             method = 'Похожее название'
                             candidates = ()
                             break
+            if norm(name) in GIFT_NAMES:
+                checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'})
+                if checked and checked != qty:
+                    qty = checked
+                    method += ' · По весу'
             result.append(Stack(Image.fromarray(tile), name, qty, method, (x,y,w,h), candidates))
     return result

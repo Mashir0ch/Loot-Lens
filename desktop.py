@@ -145,7 +145,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.6')
+        root.title('Loot Lens 2.7')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
@@ -173,10 +173,13 @@ class App:
         summary = tk.Frame(root,bg=BG)
         summary.pack(side='bottom',fill='x',padx=18,pady=14)
         self.stats = label(summary,'',10,MUTED)
-        self.stats.pack(side='left')
+        self.copy_button = button(summary,'Копировать',self.copy_total)
+        self.copy_button.pack(side='right',padx=(10,0))
+        self.copy_timer = None
         self.total = label(summary,'0 ₽',20,MINT,True)
         self.total.pack(side='right')
         label(summary,'Итого',11,INK).pack(side='right',padx=10)
+        self.stats.pack(side='left')
         self.message = label(root,'',10,MUTED)
         self.message.bind('<Configure>',lambda e:self.message.config(wraplength=max(200,e.width-8)))
         self.message.pack(side='bottom',fill='x',padx=18,pady=(9,0))
@@ -409,6 +412,22 @@ class App:
         button(controls,'Авто',lambda:apply(True)).pack(side='left',padx=6)
         button(controls,'Разделить и пересчитать',apply,True).pack(side='left')
 
+    def copy_total(self):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(amount(self.total_cents).replace(' ', ''))
+        except tk.TclError:
+            messagebox.showerror('Loot Lens', 'Буфер обмена занят. Попробуйте ещё раз.')
+            return
+        if self.copy_timer:
+            self.root.after_cancel(self.copy_timer)
+        self.copy_button.config(text='Скопировано')
+        self.copy_timer = self.root.after(1500, self.reset_copy)
+
+    def reset_copy(self):
+        self.copy_timer = None
+        self.copy_button.config(text='Копировать')
+
     def refresh(self):
         prices = catalog.prices()
         self.table.delete(*self.table.get_children())
@@ -454,6 +473,8 @@ class App:
                 insert('',group,parent)
             for i in group:
                 insert(parent,[i],str(i))
+        self.total_cents = total
+        self.copy_button.config(state='normal' if counted else 'disabled', text='Копировать')
         self.total.config(text=amount(total)+' ₽')
         missing = len(self.stacks)-counted
         summary = f'{pieces} шт.   ·   Стопок в расчёте {counted} из {len(self.stacks)}'
