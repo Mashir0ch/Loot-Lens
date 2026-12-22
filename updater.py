@@ -1,7 +1,6 @@
 """Portable Windows updater. Run through Updater.exe in the installation folder."""
 import hashlib
 import io
-import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +12,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2.10'
+VERSION = '2.11'
 REPO = 'Mashir0ch/Loot-Lens'
 ARCHIVE = 'Loot-Lens-Update.zip'
 FILES = ('recognition.py', 'catalog.py', 'desktop.py', 'keys.py', 'README.txt',
@@ -71,8 +70,9 @@ def install(root, data, digest):
 
 
 def update(progress):
-    release = json.loads(fetch(f'https://api.github.com/repos/{REPO}/releases/latest', 1024**2))
-    tag = release['tag_name']
+    # Published alongside the archives in the same downloads commit.
+    tag = fetch(f'https://raw.githubusercontent.com/{REPO}/refs/heads/downloads/latest.txt',
+                64).decode('ascii').strip()
     if version(tag) <= version('v'+VERSION):
         return 'Уже установлена последняя версия '+VERSION
     progress('Загрузка '+tag+' с GitHub…')
