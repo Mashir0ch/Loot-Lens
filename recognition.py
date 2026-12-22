@@ -754,7 +754,7 @@ def gift_quantity(tile, api, digits, tall=False):
     # The weight label has the same font on one- and two-slot cards.
     unit = min(h, w*76/74)
     if tall:
-        unit = h/2
+        unit = w*76/148
     grams_qty = gift_grams(tile,unit)
     if grams_qty:
         return grams_qty
@@ -936,6 +936,24 @@ def retry_card_title(tile, api, catalog):
     return ''
 
 
+def restore_header(im, box, boxes):
+    # A thin rule between category and title can be mistaken for a slot edge.
+    x, y, w, h = box
+    if not .77*w <= h <= .94*w or w < 75:
+        return box
+    top = max(0, y+h-round(w*152/148))
+    if not .10*w <= y-top <= .23*w:
+        return box
+    if any(left < x+w and left+width > x and start+height > top+2 and start < y
+           for left,start,width,height in boxes):
+        return box
+    header = im[top+2:y-1,x:x+w].min(axis=2)
+    if header.size and all(np.count_nonzero(part>150)>=10 for part in
+                           (header[:,:w//3],header[:,-w//3:])):
+        return x, top, w, h+y-top
+    return box
+
+
 def scan(image, prices, samples, single=False, grid=None):
     im = np.asarray(image.convert('RGB'))
     catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
@@ -981,6 +999,8 @@ def scan(image, prices, samples, single=False, grid=None):
         if mail:
             hints = {(x,y,w,h):mail_gift(im[y:y+h,x:x+w]) for x,y,w,h in boxes}
         gift_set = len(set(hints.values())-{None}) >= 3
+        if not (single or grid or mail):
+            boxes = [restore_header(im, box, boxes) for box in boxes]
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
             if (not single and not occupied(tile)) or (single and locked_empty(tile)):
