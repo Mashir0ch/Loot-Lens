@@ -331,6 +331,41 @@ def signature(tile):
     return image[11:37, 5:43].astype(np.float32)
 
 
+def aligned_sample(tile, samples):
+    """Match the central artwork when extra space changes the card height."""
+    h, w = tile.shape[:2]
+    ranked = {}
+    for name, aspect, _, original in samples:
+        ratio = (w/h)/aspect
+        if not .78 <= ratio <= 1.28:
+            continue
+        # Scale from width only. Match in either direction so both a padded
+        # saved sample and a padded new capture are supported.
+        oh, ow = original.shape[:2]
+        height = round(h*ow/w)
+        if min(ow,oh,height) < 24:
+            continue
+        resized = cv.resize(tile, (ow,height), interpolation=cv.INTER_AREA)
+        short, tall = sorted((original,resized), key=len)
+        margin = len(short)//4
+        side = ow//9
+        ref = short[margin:-margin,side:-side]
+        if ref.std() < 12:
+            continue
+        region = tall[margin-2:len(tall)-margin+2,side-2:ow-side+2]
+        scores = cv.matchTemplate(region,ref,cv.TM_CCOEFF_NORMED)
+        _,score,_,(x,y) = cv.minMaxLoc(scores)
+        if score < .94:
+            continue
+        match = region[y:y+len(ref),x:x+ref.shape[1]]
+        error = cv.norm(ref,match,cv.NORM_L1)/ref.size
+        if error < 9:
+            ranked[name] = min(error,ranked.get(name,255))
+    names = sorted(ranked,key=ranked.get)
+    if names and (len(names)==1 or ranked[names[1]]-ranked[names[0]] >= 2):
+        return names[0]
+
+
 def similar(tile, samples):
     current = signature(tile)
     if current.std() < 5:
@@ -936,7 +971,7 @@ def scan(image, prices, samples, single=False, grid=None):
             if (not single and not occupied(tile)) or (single and locked_empty(tile)):
                 continue
             candidates = ()
-            name = similar(tile, samples)
+            name = similar(tile, samples) or aligned_sample(tile, samples)
             method = 'Мой образец'
             box = (x,y,w,h)
             qty = mail.get(box) or count(tile, digits)

@@ -149,7 +149,7 @@ def save_feedback(original, rows, totals):
     stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
     report = Image.new('RGB',(1120,240+max(1,len(rows))*68),BG)
     draw = ImageDraw.Draw(report)
-    draw.text((22,15),'Loot Lens 2.15   /   '+stamp,font=font,fill=MINT)
+    draw.text((22,15),'Loot Lens 2.16   /   '+stamp,font=font,fill=MINT)
     headings = ('Предмет','Штук','Цена, ₽','Сумма, ₽')
     def line(y, values, child=False):
         for i,(x,text) in enumerate(zip((110,620,840,1096),values)):
@@ -197,7 +197,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.15')
+        root.title('Loot Lens 2.16')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
