@@ -133,6 +133,58 @@ def rectangle(root, image, x, y, callback, full=True):
     win.focus_force()
 
 
+def save_feedback(original, rows, totals):
+    from datetime import datetime
+    from pathlib import Path
+    from PIL import ImageDraw, ImageFont
+    import tempfile
+    import os
+
+    folder = Path(__file__).resolve().parent/'Скрины'
+    folder.mkdir(exist_ok=True)
+    font_path = (str(Path(os.environ.get('WINDIR', 'C:/Windows'))/'Fonts/segoeui.ttf')
+                 if sys.platform == 'win32' else 'DejaVuSans.ttf')
+    font = ImageFont.truetype(font_path,18)
+    small = ImageFont.truetype(font_path,14)
+    stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
+    report = Image.new('RGB',(1120,240+max(1,len(rows))*68),BG)
+    draw = ImageDraw.Draw(report)
+    draw.text((22,15),'Loot Lens 2.12   /   '+stamp,font=font,fill=MINT)
+    headings = ('Предмет','Штук','Цена, ₽','Сумма, ₽')
+    def line(y, values, child=False):
+        for i,(x,text) in enumerate(zip((110,620,840,1096),values)):
+            if not i and child:
+                x += 24
+            face = font
+            limit = (360,125,205,245)[i]
+            while face.getlength(text)>limit and face.size>12:
+                face = face.font_variant(size=face.size-1)
+            while face.getlength(text)>limit:
+                text = text[:-2]+'…'
+            draw.text((x,y),text,font=face,fill=MUTED if child else INK,
+                      anchor='lt' if i==0 else 'rt')
+    line(55,headings)
+    if not rows:
+        draw.text((22,100),'Предметы не найдены',font=font,fill=WARN)
+    for i,(image,values,child) in enumerate(rows):
+        y = 85+i*68
+        draw.rectangle((0,y,1119,y+65),fill=PANEL)
+        icon = image.copy()
+        icon.thumbnail((78,56))
+        report.paste(icon,(14+(78-icon.width)//2,y+(66-icon.height)//2))
+        line(y+11,values,child)
+        draw.text((134 if child else 110,y+38),values[4],font=small,fill=MUTED)
+    for i,(discount,cents) in enumerate(totals.items()):
+        title = f'−{discount}%' if discount else 'Итого'
+        draw.text((1096,report.height-128+38*i),title+'    '+amount(cents)+' ₽',
+                  font=font,fill=INK if discount else MINT,anchor='rt')
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        path = Path(temp)
+        original.save(path/'1-Выделение.png')
+        report.save(path/'2-Результат.png')
+        path.rename(folder/stamp)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -145,7 +197,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.11')
+        root.title('Loot Lens 2.12')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
@@ -175,6 +227,16 @@ class App:
         summary.columnconfigure(0, weight=1)
         self.stats = label(summary,'',10,MUTED)
         self.stats.grid(row=0,column=0,sticky='w')
+        self.review = None
+        self.feedback = tk.Frame(summary,bg=BG)
+        self.feedback.grid(row=1,column=0,rowspan=2,sticky='w')
+        self.question = label(self.feedback,'Всё верно?',11)
+        self.question.pack(side='left')
+        self.yes = button(self.feedback,'✓',lambda:self.rate(True))
+        self.no = button(self.feedback,'✗',lambda:self.rate(False))
+        for control, color in ((self.yes,MINT),(self.no,'#ff8383')):
+            control.config(fg=color,font=('Segoe UI Symbol' if sys.platform=='win32' else FONT,14))
+        self.feedback.grid_remove()
         self.totals = {}
         self.copy_buttons = {}
         self.copy_timer = None
@@ -594,6 +656,35 @@ class App:
             except Exception as exc:
                 messagebox.showerror('Открытие',str(exc))
 
+    def ask_feedback(self):
+        rows = []
+        for parent in self.table.get_children():
+            for ident in (parent, *self.table.get_children(parent)):
+                index = int(ident.lstrip('g'))
+                values = tuple(str(v) for v in self.table.item(ident,'values'))
+                rows.append((self.stacks[index].image, values, ident != parent))
+        self.review = (self.image, rows, dict(self.amounts))
+        self.question.config(text='Всё верно?', fg=INK)
+        self.yes.pack(side='left',padx=6)
+        self.no.pack(side='left')
+        self.feedback.grid()
+
+    def rate(self, positive):
+        if self.review is None:
+            return
+        if positive:
+            self.feedback.grid_remove()
+        else:
+            try:
+                save_feedback(*self.review)
+            except Exception as exc:
+                messagebox.showerror('Не удалось сохранить снимки',str(exc),parent=self.root)
+                return
+            self.yes.pack_forget()
+            self.no.pack_forget()
+            self.question.config(text='Сохранено в «Скрины»',fg=MINT)
+        self.review = None
+
     def repeat(self):
         if self.image is not None:
             self.stacks.clear()
@@ -605,6 +696,9 @@ class App:
         version = self.version
         grid = self.grid
         prices, samples = catalog.saved_names(), catalog.samples()
+        if not teach:
+            self.feedback.grid_remove()
+            self.review = None
         self.reading = True
         if not self.stacks:
             self.empty_label.config(text='Распознаю предметы…')
@@ -648,6 +742,7 @@ class App:
                         self.stacks = [s for s in self.stacks if not overlaps(s.box,values[0].box)]
                     self.stacks.extend(values)
                     self.refresh()
+                    self.ask_feedback()
                     if bounds:
                         ident = str(len(self.stacks)-1)
                         self.table.see(ident)

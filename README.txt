@@ -1,6 +1,6 @@
-﻿LOOT LENS 2.11  •  Windows 10/11 x64
+﻿LOOT LENS 2.12  •  Windows 10/11 x64
 
-ОБНОВЛЕНИЕ С ВЕРСИЙ 1.0–2.10
+ОБНОВЛЕНИЕ С ВЕРСИЙ 1.0–2.11
 Закрой программу. Для малого обновления скопируй всё из папки LootLens
 в архиве в прежнюю папку рядом с Start.cmd, согласись на замену файлов.
 Сохранённые цены и образцы загружаются из прежней базы автоматически.
@@ -95,6 +95,9 @@ SC Tools — https://sctools.tech/items
 Из listing.json извлечены имена и ID, из иконок созданы уменьшенные образцы.
 Apache 2.0, LICENSE-EXBO.txt. Независимая программа.
 tessdata_fast, https://github.com/tesseract-ocr/tessdata_fast, rus и eng.
-Python 3.12.11, astral-sh/python-build-standalone 20250818, Windows x64.
+Python 3.12.12, astral-sh/python-build-standalone 20250818, Windows x64.
 Pillow 11.3.0, numpy 2.2.6, opencv-python-headless 4.12.0.88, tesserocr 2.13.0.
 Лицензии входят в папки компонентов.
+
+ОБРАТНАЯ СВЯЗЬ
+✓ закрывает вопрос. ✗ сохраняет выделение и исходный результат до ручных правок в папке Скрины рядом со Start.cmd. Отправки в сеть нет.
