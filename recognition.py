@@ -36,6 +36,18 @@ def locked_empty(tile):
     gray = cv.cvtColor(inner,cv.COLOR_RGB2GRAY).astype(np.float32)
     if np.mean(np.ptp(inner,axis=2)>14) > .015 or np.mean(gray>135) > .004:
         return False
+    # At capture edges the lock can be off-centre, and several partial
+    # slots can share a crop. Measure stripe direction locally so changes
+    # of phase across slot boundaries do not cancel the pattern.
+    background = (gray >= 18) & (gray <= 80)
+    if background.mean() >= .78:
+        horizontal = background[:,1:] & background[:,:-1]
+        diagonal = background[1:,:-1] & background[:-1,1:]
+        across = np.abs(gray[:,1:] - gray[:,:-1])[horizontal]
+        along = np.abs(gray[1:,:-1] - gray[:-1,1:])[diagonal]
+        if (np.mean(across >= 5) > .12 and
+                np.mean(along >= 5) < .24 * np.mean(across >= 5)):
+            return True
     y,x = np.indices(gray.shape)
     outside = (abs(x-gray.shape[1]/2)>w*.15) | (abs(y-gray.shape[0]/2)>h*.18)
     diagonal = (x+y)[outside]
@@ -77,6 +89,7 @@ def variable_boxes(im, gray):
     # Split on real separators even if an item occupies several inventory slots.
     # After each cut a partial separator may span the full width of a subregion.
     boxes = []
+    skipped_lock = False
     pending = [(0, 0, gray.shape[1], gray.shape[0])]
     while pending:
         l,t,r,b = pending.pop()
@@ -94,7 +107,9 @@ def variable_boxes(im, gray):
                 t,b = t+rows[0][0], t+rows[0][1]
             if occupied(im[t:b,l:r]):
                 boxes.append((l,t,r-l,b-t))
-    if len(boxes) > 1:
+            elif not skipped_lock:
+                skipped_lock = locked_empty(im[t:b,l:r])
+    if len(boxes) > 1 or (boxes and skipped_lock):
         return sorted(boxes,key=lambda box:(round(box[1]/12),box[0]))
 
 
