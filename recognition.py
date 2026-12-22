@@ -865,6 +865,27 @@ def mail_gift(tile):
         return 'Большой подарок'
 
 
+def retry_card_title(tile, api, catalog):
+    """Retry the title when the card crop includes space above its border."""
+    h, w = tile.shape[:2]
+    neutral = tile[:round(h*.56), 3:w-3].min(axis=2)
+    if not neutral.size:
+        return ''
+    # A title is a short run of rows containing pale, neutral text.
+    counts = (neutral > 155).sum(axis=1)
+    rows = np.flatnonzero((counts >= max(4,w*.045)) & (counts < w*.65))
+    for run in np.split(rows,np.flatnonzero(np.diff(rows)>2)+1):
+        if not len(run) or not .03*h <= run[-1]-run[0]+1 <= .14*h:
+            continue
+        band = neutral[max(0,run[0]-3):run[-1]+4]
+        clean = np.clip((band.astype(np.int16)-110)*3,0,255).astype(np.uint8)
+        text = read(api,np.repeat(clean[:,:,None],3,axis=2))
+        key = norm(COUNT.sub('',text))
+        if len(key)>=6 and key in catalog:
+            return catalog[key]
+    return ''
+
+
 def scan(image, prices, samples, single=False, grid=None):
     im = np.asarray(image.convert('RGB'))
     catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
@@ -942,6 +963,8 @@ def scan(image, prices, samples, single=False, grid=None):
                 if not name:
                     name = next((catalog[s] for s in words if len(s)>=3 and s in catalog), '')
                     method = 'Название'
+                if not name and not mail and h >= 90:
+                    name = retry_card_title(tile, api, catalog)
                 if not name:
                     name,candidates = identify_icon(tile)
                     if norm(name) == 'огромныйподарок' and hint != name and mail:
