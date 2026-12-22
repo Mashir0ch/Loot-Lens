@@ -936,6 +936,22 @@ def retry_card_title(tile, api, catalog):
     return ''
 
 
+def inventory_toolbar(im, box, boxes):
+    """Match a flat text bar above the inventory, including split tabs."""
+    x, y, w, h = box
+    if w < 3.5*h or y > h:
+        return False
+    below = any(y+h-2 <= top <= y+h+.5*h and height >= 1.4*h
+                and left < x+w and left+width > x
+                for left,top,width,height in boxes)
+    if not below:
+        return False
+    inner = im[y+3:y+h-3, x+3:x+w-3].astype(np.int16)
+    background = np.median(inner,axis=(0,1))
+    flat = np.max(np.abs(inner-background),axis=2) < 12
+    return flat.mean() > .83 and np.mean(np.ptp(inner,axis=2)>20) < .02
+
+
 def restore_header(im, box, boxes):
     # A thin rule between category and title can be mistaken for a slot edge.
     x, y, w, h = box
@@ -1000,6 +1016,7 @@ def scan(image, prices, samples, single=False, grid=None):
             hints = {(x,y,w,h):mail_gift(im[y:y+h,x:x+w]) for x,y,w,h in boxes}
         gift_set = len(set(hints.values())-{None}) >= 3
         if not (single or grid or mail):
+            boxes = [box for box in boxes if not inventory_toolbar(im, box, boxes)]
             boxes = [restore_header(im, box, boxes) for box in boxes]
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
