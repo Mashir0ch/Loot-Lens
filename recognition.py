@@ -609,12 +609,81 @@ GIFT_NAMES = {'скромныйподарок', 'маленькийподаро�
               'большойподарок', 'огромныйподарок'}
 
 
+def single_gift_counter(tile):
+    # A narrow upright stem before x has no crossbar like 4. Require the
+    # whole left side to be clear of additional digits (11x, 41x, ...).
+    h,w = tile.shape[:2]
+    band = tile[round(h*.045):round(h*.245),round(w*.39):].astype(np.int16)
+    if min(band.shape[:2]) < 6:
+        return False
+    mask = band.min(2)-3*np.ptp(band,axis=2)>105
+    cols = np.flatnonzero(mask.any(0))
+    runs = np.split(cols,np.flatnonzero(np.diff(cols)>1)+1)
+    if len(runs)!=2:
+        return False
+    one,mark = (mask[:,run] for run in runs)
+    rows = np.flatnonzero(one.any(1))
+    cross = np.flatnonzero(mark.any(1))
+    height = len(rows)
+    if not (.09*h<=height<=.17*h and .5*height<=len(cross)<=height
+            and abs(cross[-1]-rows[-1])<=height*.22
+            and .4*height<=mark.shape[1]<=height and cols[-1]>=mask.shape[1]-w*.12):
+        return False
+    stem = one[rows[round(height*.35):round(height*.86)]]
+    return (one.shape[1]<=height*.68 and stem.sum(0).max()==len(stem)
+            and stem.sum(1).max()<=max(2,height*.27))
+
+
+def gift_grams(tile, unit):
+    # Read the three gram digits separately from the tiny Cyrillic unit.
+    # A full kg label or partial number must never match a gram label.
+    h = len(tile)
+    band = tile[h-round(unit*.27):h-round(unit*.045),round(unit*.035):round(unit*.68)]
+    if min(band.shape[:2]) < 7:
+        return
+    a = band.astype(np.int16)
+    ink = a.min(2) - 2*np.ptp(a,axis=2)
+    for cutoff in (134, 158, 110):
+        mask = ink > cutoff
+        cols = np.flatnonzero(mask.any(0))
+        runs = np.split(cols,np.flatnonzero(np.diff(cols)>1)+1)
+        if len(runs)!=4:
+            continue
+        boxes = []
+        for run in runs:
+            rows = np.flatnonzero(mask[:,run].any(1))
+            boxes.append((run[0],rows[0],len(run),rows[-1]-rows[0]+1))
+        x,y,w,height = boxes[0]
+        if not .085*unit <= height <= .17*unit or x>.14*unit:
+            continue
+        if not all(abs(t-y)<=height*.23 and abs(b-height)<=height*.23 and
+                   .42*height<=width<=1.12*height for _,t,width,b in boxes[:3]):
+            continue
+        if not .34*height <= boxes[3][3] <= height or boxes[3][2] > height*.85:
+            continue
+        glyphs = [cv.resize(np.clip(ink[t:t+b,l:l+width],0,255).astype('uint8'),
+                            (8,11),interpolation=cv.INTER_LINEAR) for l,t,width,b in boxes[:3]]
+        def score(pic, digit):
+            ref = np.zeros((11,8),np.uint8)
+            cv.polylines(ref,[np.array(MAIL_STROKES[digit],np.int32)],False,255,1)
+            return cv.matchTemplate(cv.GaussianBlur(pic,(3,3),.65),
+                                    cv.GaussianBlur(ref,(3,3),.65),cv.TM_CCOEFF_NORMED)[0,0]
+        if min(score(pic,'0') for pic in glyphs[1:]) < .52:
+            continue
+        scores = sorted(((score(glyphs[0],d),d) for d in '2468'),reverse=True)
+        if scores[0][0]>.58 and scores[0][0]-scores[1][0]>.09:
+            return int(scores[0][1])//2
+
+
 def gift_quantity(tile, api, digits, tall=False):
     h, w = tile.shape[:2]
     # The weight label has the same font on one- and two-slot cards.
     unit = min(h, w*76/74)
     if tall:
         unit = h/2
+    grams_qty = gift_grams(tile,unit)
+    if grams_qty:
+        return grams_qty
     strip = tile[h-round(unit*.23):h-round(unit*.04),round(unit*.035):round(unit*.70)]
     if min(strip.shape[:2]) < 5:
         return
@@ -872,6 +941,9 @@ def scan(image, prices, samples, single=False, grid=None):
                     candidates, name, method = (name,), '', 'Проверь подарок'
             if not mail and norm(name) in GIFT_NAMES:
                 checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'})
+                if not checked and qty in (None,4) and norm(name)=='скромныйподарок' and single_gift_counter(tile):
+                    qty = 1
+                    method += ' · По форме цифры'
                 if checked and checked != qty:
                     qty = checked
                     method += ' · По весу'
