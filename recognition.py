@@ -636,6 +636,96 @@ def gift_quantity(tile, api, digits, tall=False):
         return int(kg)*5 + int(fraction or 0)//2 or None
 
 
+def compact_mail_number(band):
+    # On a downscaled attachment adjacent strokes may share a column.
+    # Locate the two arms of the x and use the taller digit band to its right.
+    mask = band.min(2) > 100
+    rows,cols = np.where(mask)
+    if not len(rows):
+        return
+    top,bottom = int(rows.min()),int(rows.max()+1)
+    height = bottom-top
+    if height < 7:
+        return
+    upper = np.flatnonzero(mask[top:top+max(1,height//4)].any(0))
+    if not len(upper):
+        return
+    start = int(upper[0])
+    if not .55*height <= start-cols.min() <= 1.18*height:
+        return
+    width = int(cols.max()+1-start)
+    n = round(width/(height*.81))
+    if not 1<=n<=7 or not .66<=width/(n*height)<=.91:
+        return
+    # Compare individual contours only for the distinctive double-loop and
+    # diagonal forms. Leave other characters to the general OCR engine.
+    result = ''
+    for i in range(n):
+        l = start+round(width*i/n)
+        r = start+round(width*(i+1)/n)
+        patch = band[top:bottom,l:r].min(2)
+        gray = cv.resize(patch,(8,11),interpolation=cv.INTER_LINEAR)
+        scores = []
+        for digit,points in MAIL_STROKES.items():
+            ref = np.zeros((11,8),np.uint8)
+            cv.polylines(ref,[np.array(points,np.int32)],False,255,1)
+            smooth = lambda a: cv.GaussianBlur(a,(3,3),.65).astype(np.float32)
+            scores.append((cv.matchTemplate(smooth(gray),smooth(ref),cv.TM_CCOEFF_NORMED)[0,0],digit))
+        scores.sort(reverse=True)
+        if scores[0][0]<.86 or scores[0][0]-scores[1][0]<.065:
+            return
+        result += scores[0][1]
+    return int(result) if not result.startswith('0') else None
+
+
+MAIL_STROKES = {
+    '1': [(1,3),(4,0),(4,10)],
+    '4': [(6,10),(6,0),(0,7),(7,7)],
+    '7': [(0,0),(7,0),(2,10)],
+    '2': [(0,1),(1,0),(6,0),(7,1),(7,3),(1,6),(0,7),(0,10),(7,10)],
+    '8': [(1,5),(0,4),(0,1),(1,0),(6,0),(7,1),(7,4),(6,5),(1,5),
+          (0,6),(0,9),(1,10),(6,10),(7,9),(7,6),(6,5)],
+    '3': [(0,1),(1,0),(6,0),(7,1),(7,4),(6,5),(2,5),(6,5),(7,6),(7,9),(6,10),(1,10),(0,9)],
+    '0': [(0,1),(1,0),(6,0),(7,1),(7,9),(6,10),(1,10),(0,9),(0,1)],
+    '6': [(7,1),(6,0),(1,0),(0,1),(0,9),(1,10),(6,10),(7,9),(7,6),(6,5),(0,5)],
+    '9': [(0,9),(1,10),(6,10),(7,9),(7,1),(6,0),(1,0),(0,1),(0,4),(1,5),(7,5)],
+    '5': [(7,0),(0,0),(0,5),(6,5),(7,6),(7,9),(6,10),(1,10),(0,9)],
+}
+
+
+def mail_digits(band, mask, digits):
+    # The leading x is shorter than the digits and shares their baseline.
+    # Split the runs before OCR so x and the first digit cannot become one x.
+    columns = np.flatnonzero(mask.any(axis=0))
+    runs = np.split(columns, np.flatnonzero(np.diff(columns)>1)+1)
+    if not 2 <= len(runs) <= 8:
+        return
+    bounds = []
+    for run in runs:
+        rows = np.flatnonzero(mask[:,run].any(axis=1))
+        bounds.append((rows[0],rows[-1]+1))
+    top = min(t for t,b in bounds[1:])
+    bottom = max(b for t,b in bounds[1:])
+    height = bottom-top
+    if height < 5 or not .42*height <= bounds[0][1]-bounds[0][0] <= .95*height:
+        return
+    if any(abs(b-bottom)>max(1,height*.18) for t,b in bounds):
+        return
+    if any(b-t < height*.75 for t,b in bounds[1:]):
+        return
+    left,right = runs[1][0],runs[-1][-1]+1
+    count = len(runs)-1
+    crop = band[max(0,top-1):bottom+1,left-1:right+1]
+    digits.SetVariable('tessedit_char_whitelist','0123456789')
+    try:
+        for pic in (crop, np.where(crop>130,235,32).astype('uint8')):
+            text = read(digits,pic,PSM.SINGLE_WORD).strip()
+            if text.isdecimal() and len(text)==count and int(text):
+                return int(text)
+    finally:
+        digits.SetVariable('tessedit_char_whitelist','0123456789xX')
+
+
 def mail_count(tile, digits):
     h,w = tile.shape[:2]
     if not .82 < w/h < 1.14:
@@ -648,6 +738,12 @@ def mail_count(tile, digits):
     rows,cols = np.where(mask)
     if np.ptp(rows)<h*.06:
         return
+    compact = compact_mail_number(band)
+    if compact:
+        return compact
+    split = mail_digits(band,mask,digits)
+    if split:
+        return split
     for limit in (115, 145, 85):
         ink = np.clip((light.astype(float)-limit)*2+70,0,255).astype('uint8')
         pic = ink[max(0,rows.min()-1):rows.max()+2,max(0,cols.min()-1):cols.max()+2]
