@@ -41,7 +41,8 @@ def save(name, cents, image=None, previous=None):
             db.execute('INSERT OR IGNORE INTO unpriced VALUES (?)', (name,))
         else:
             db.execute('DELETE FROM unpriced WHERE name=?', (name,))
-        if image is not None:
+        images = image if isinstance(image,list) else [image] if image is not None else []
+        for image in images:
             buffer = io.BytesIO()
             image = image.copy()
             image.thumbnail((220,220))

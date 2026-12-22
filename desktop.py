@@ -145,7 +145,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.8')
+        root.title('Loot Lens 2.9')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
@@ -529,7 +529,7 @@ class App:
                 result.config(text='Укажи цену за штуку')
         def save():
             try:
-                catalog.save(name,price(value.get()))
+                catalog.save(name,price(value.get()),[s.image for s in self.stacks if s.name == name])
             except Exception as exc:
                 return messagebox.showerror('Цена',str(exc),parent=win)
             win.destroy()
@@ -753,7 +753,10 @@ class App:
                     raw = qty.get().strip()
                     if raw and (not raw.isdecimal() or len(raw)>8 or int(raw)<1):
                         raise ValueError('Количество должно быть целым числом от 1 до 99999999.')
-                catalog.save(title,cents,stack.image if stack and learn.get() else None,original)
+                if stack and cents is None:
+                    cents = prices.get(title)
+                images = [m.image for m in (members or [stack])] if stack and learn.get() else []
+                catalog.save(title,cents,images,original)
             except Exception as exc:
                 return messagebox.showerror('Карточка',str(exc),parent=win)
             if stack:

@@ -636,6 +636,46 @@ def gift_quantity(tile, api, digits, tall=False):
         return int(kg)*5 + int(fraction or 0)//2 or None
 
 
+def mail_count(tile, digits):
+    h,w = tile.shape[:2]
+    if not .82 < w/h < 1.14:
+        return
+    band = tile[round(h*.70):round(h*.96),round(w*.06):round(w*.97)]
+    light = band.min(2)
+    mask = (light > 148) & (np.ptp(band,axis=2)<42)
+    if mask.sum()<12 or not mask[:,-round(w*.18):].any():
+        return
+    rows,cols = np.where(mask)
+    if np.ptp(rows)<h*.06:
+        return
+    for limit in (115, 145, 85):
+        ink = np.clip((light.astype(float)-limit)*2+70,0,255).astype('uint8')
+        pic = ink[max(0,rows.min()-1):rows.max()+2,max(0,cols.min()-1):cols.max()+2]
+        pic = np.repeat(pic[:,:,None],3,axis=2)
+        for mode in (PSM.SINGLE_LINE, PSM.SINGLE_WORD):
+            text = read(digits,pic,mode).replace(' ','').lower()
+            if re.fullmatch(r'x[1-9][0-9]{0,6}',text):
+                return int(text[1:])
+
+
+def mail_gift(tile):
+    # Small centred mail icons have a different scale from inventory artwork.
+    a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(float)
+    r,g,b = a[10:56,9:65].transpose(2,0,1)
+    warm = (r>b+14)&(r>64)
+    teal = (b>r+7)&(g>r+6)&(g>52)
+    if ((r>g*1.65)&(r>62)&(b<70)).sum()>170 and warm[:16].sum()>20:
+        return 'Огромный подарок'
+    if (warm & (r>138)&(g>110)).sum()>90 and warm[:18].sum()>40:
+        return 'Скромный подарок'
+    if teal.sum()>100 and teal[:16].sum()<20 and teal[36:].sum()<45:
+        return 'Обычный подарок'
+    if warm.sum()>135 and warm[:16].sum()<20 and warm[36:].sum()<45:
+        return 'Маленький подарок'
+    if ((g>60)&(abs(r-b)<28)).sum()>240 and ((g>r+5)&(g>b-3)).sum()>45:
+        return 'Большой подарок'
+
+
 def scan(image, prices, samples, single=False, grid=None):
     im = np.asarray(image.convert('RGB'))
     catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
@@ -659,12 +699,43 @@ def scan(image, prices, samples, single=False, grid=None):
     with PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='rus+eng') as api, \
          PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='eng') as digits:
         digits.SetVariable('tessedit_char_whitelist', '0123456789xX')
+        mail = {}
+        hints = {}
+        if not grid and not single:
+            regions = cards(im)
+            candidates = [b for b in regions if .82 < b[2]/b[3] < 1.14]
+            if candidates and len(candidates) == len(regions):
+                if any(np.count_nonzero(im[y+int(h*.74):y+int(h*.94),x+int(w*.6):x+int(w*.94)].min(2)>150)>12
+                       for x,y,w,h in candidates):
+                    mail = {box:mail_count(im[y:y+h,x:x+w],digits)
+                            for box in candidates for x,y,w,h in [box]}
+                    if sum(bool(q) for q in mail.values()) >= max(1,len(candidates)*.5):
+                        boxes = candidates
+                    else:
+                        mail = {}
+        if not mail and len(boxes)==1:
+            x,y,w,h = boxes[0]
+            q = mail_count(im[y:y+h,x:x+w],digits)
+            if q:
+                mail[boxes[0]] = q
+        if mail:
+            hints = {(x,y,w,h):mail_gift(im[y:y+h,x:x+w]) for x,y,w,h in boxes}
+        gift_set = len(set(hints.values())-{None}) >= 3
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
             candidates = ()
             name = similar(tile, samples)
             method = 'Мой образец'
-            qty = count(tile, digits)
+            box = (x,y,w,h)
+            qty = mail.get(box) or count(tile, digits)
+            hint = hints.get(box)
+            if mail and hint and name and norm(name) in GIFT_NAMES and norm(name)!=norm(hint):
+                # Similar dark backgrounds alone must not transfer a different gift's price.
+                if not any(n == name and np.mean(np.abs(signature(tile)-saved)) < 3
+                           for n,_,saved,_ in samples):
+                    name = ''
+            if hint and not name and gift_set:
+                name, method = catalog[norm(hint)], 'Почта · вид подарка'
             if not name or not qty:
                 lines = read(api, tile, PSM.SPARSE_TEXT).splitlines()
                 qty = qty or number(' '.join(lines))
@@ -682,6 +753,10 @@ def scan(image, prices, samples, single=False, grid=None):
                     method = 'Название'
                 if not name:
                     name,candidates = identify_icon(tile)
+                    if norm(name) == 'огромныйподарок' and hint != name and mail:
+                        candidates, name = (name,), ''
+                    if hint and not name:
+                        candidates = tuple(dict.fromkeys((hint,)+candidates))
                     method = 'Иконка' if name else 'Неизвестный предмет'
                 if not name:
                     for word in words:
@@ -695,7 +770,11 @@ def scan(image, prices, samples, single=False, grid=None):
                             method = 'Похожее название'
                             candidates = ()
                             break
-            if norm(name) in GIFT_NAMES:
+            if method == 'Иконка' and norm(name) == 'огромныйподарок':
+                r,g,b = tile.astype(float).transpose(2,0,1)
+                if ((r>g*1.6)&(r>b*1.45)&(r>55)).mean() < .045:
+                    candidates, name, method = (name,), '', 'Проверь подарок'
+            if not mail and norm(name) in GIFT_NAMES:
                 checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'})
                 if checked and checked != qty:
                     qty = checked
