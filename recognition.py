@@ -27,10 +27,34 @@ def number(s):
         return int(match[1] or match[2]) or None
 
 
+def locked_empty(tile):
+    """Recognize the repeating diagonal background of an unused locked slot."""
+    h, w = tile.shape[:2]
+    if min(h,w) < 28:
+        return False
+    inner = tile[4:-4,4:-4]
+    gray = cv.cvtColor(inner,cv.COLOR_RGB2GRAY).astype(np.float32)
+    if np.mean(np.ptp(inner,axis=2)>14) > .015 or np.mean(gray>135) > .004:
+        return False
+    y,x = np.indices(gray.shape)
+    outside = (abs(x-gray.shape[1]/2)>w*.15) | (abs(y-gray.shape[0]/2)>h*.18)
+    diagonal = (x+y)[outside]
+    values = gray[outside]
+    profile = np.bincount(diagonal,weights=values)/np.maximum(1,np.bincount(diagonal))
+    predicted = profile[diagonal]
+    if np.std(predicted) < 3 or np.mean(np.abs(values-predicted)>6) > .08:
+        return False
+    centre = profile[5:-5]
+    return any(np.mean(np.abs(centre[p:]-centre[:-p])) < 2.8
+               for p in range(4,min(20,len(centre)//3)))
+
+
 def occupied(tile):
     # Reject empty cells and the thin rules along their edges.
     h, w = tile.shape[:2]
     if min(w, h) < 14:
+        return False
+    if locked_empty(tile):
         return False
     inner = tile[3:-3, 3:-3]
     gray = cv.cvtColor(inner, cv.COLOR_RGB2GRAY)
@@ -888,6 +912,8 @@ def scan(image, prices, samples, single=False, grid=None):
         gift_set = len(set(hints.values())-{None}) >= 3
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
+            if (not single and not occupied(tile)) or (single and locked_empty(tile)):
+                continue
             candidates = ()
             name = similar(tile, samples)
             method = 'Мой образец'
