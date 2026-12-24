@@ -1,2 +1,2 @@
-568f3139f8a0988157ad8b989588f93fae6549f3fd6ae8d70facc37c0a6db883  Loot-Lens-Update.zip
-75c8a7b2ac4e0b17cca91199ea78b373f519be217cd33364dcb188255b56ee23  Loot-Lens.zip
+1c2cc8c862a89f5fafd601f83d2ed4cc4f8fb1c7cb1b94f89fb9cbc3b1918ea3  Loot-Lens-Update.zip
+552d0919d6d644a1ff2683ec7102864e4880e016adc03b94ab3dbae464d2f6d4  Loot-Lens.zip
