@@ -1,9 +1,4 @@
 import ctypes
-import io
-import json
-import os
-from pathlib import Path
-import wave
 from ctypes import wintypes
 import sys
 import queue
@@ -190,33 +185,6 @@ def save_feedback(original, rows, totals):
         path.rename(folder/stamp)
 
 
-def play_timer_sound(volume):
-    if not volume or sys.platform != 'win32':
-        return
-    import winsound
-
-    media = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Media'
-    for filename in ('Windows Notify System Generic.wav', 'Windows Ding.wav'):
-        try:
-            with wave.open(str(media / filename), 'rb') as source:
-                params = source.getparams()
-                if params.sampwidth not in (1, 2):
-                    continue
-                frames = source.readframes(params.nframes)
-        except (OSError, EOFError, wave.Error):
-            continue
-        dtype, centre = ('u1', 128) if params.sampwidth == 1 else ('<i2', 0)
-        samples = np.frombuffer(frames, dtype=dtype).astype(np.float32)
-        adjusted = np.rint((samples - centre) * volume / 100 + centre).astype(dtype)
-        output = io.BytesIO()
-        with wave.open(output, 'wb') as sound:
-            sound.setparams(params)
-            sound.writeframes(adjusted.tobytes())
-        winsound.PlaySound(output.getvalue(), winsound.SND_MEMORY | winsound.SND_NODEFAULT)
-        return
-    raise OSError('Системный звук Windows не найден.')
-
-
 class App:
     def __init__(self, root):
         self.root = root
@@ -309,81 +277,7 @@ class App:
         self.table.bind('<Button-3>',self.row_menu)
         self.table.bind('<<TreeviewSelect>>',self.selection_hint)
         self.refresh()
-        self.timer_file = catalog.DIRECTORY / 'timer.json'
-        self.timer = (False, 300, 70)
-        try:
-            enabled, seconds, volume = json.loads(self.timer_file.read_text(encoding='utf-8'))
-            if (type(enabled) is bool and type(seconds) is int and 1 <= seconds <= 86400
-                    and type(volume) is int and 0 <= volume <= 100):
-                self.timer = (enabled, seconds, volume)
-        except (OSError, ValueError, TypeError):
-            pass
-        self.timer_job = None
-        self.schedule_timer()
         self.poll()
-
-    def schedule_timer(self):
-        if self.timer_job is not None:
-            self.root.after_cancel(self.timer_job)
-        self.timer_job = None
-        enabled, seconds, _ = self.timer
-        if enabled:
-            self.timer_job = self.root.after(seconds * 1000, self.timer_tick)
-
-    def timer_tick(self):
-        self.timer_job = None
-        self.play_reminder(self.timer[2])
-        self.schedule_timer()
-
-    def play_reminder(self, volume):
-        def play():
-            try:
-                play_timer_sound(volume)
-            except (OSError, RuntimeError) as error:
-                self.events.put(('timer_error', str(error)))
-        threading.Thread(target=play, daemon=True).start()
-
-    def timer_settings(self):
-        window = tk.Toplevel(self.root)
-        window.title('Таймер')
-        window.transient(self.root)
-        window.grab_set()
-        body = ttk.Frame(window, padding=16)
-        body.pack(fill='both', expand=True)
-        enabled, seconds, volume = self.timer
-        active = tk.BooleanVar(window, value=enabled)
-        interval = tk.StringVar(window, value=str(seconds))
-        level = tk.IntVar(window, value=volume)
-        ttk.Checkbutton(body, text='Включить звуковой таймер', variable=active).pack(anchor='w')
-        ttk.Label(body, text='Интервал в секундах').pack(anchor='w', pady=(12, 0))
-        ttk.Spinbox(body, from_=1, to=86400, textvariable=interval).pack(fill='x')
-        ttk.Label(body, text='Громкость, %').pack(anchor='w', pady=(12, 0))
-        tk.Scale(body, from_=0, to=100, orient='horizontal', variable=level,
-                 highlightthickness=0).pack(fill='x')
-        ttk.Button(body, text='Проверить звук',
-                   command=lambda: self.play_reminder(level.get())).pack(fill='x', pady=(8, 0))
-
-        def save():
-            try:
-                value = int(interval.get())
-                if not 1 <= value <= 86400:
-                    raise ValueError
-            except ValueError:
-                messagebox.showerror('Таймер', 'Укажи интервал от 1 до 86400 секунд.', parent=window)
-                return
-            settings = (active.get(), value, level.get())
-            try:
-                temp = self.timer_file.with_suffix('.tmp')
-                temp.write_text(json.dumps(settings), encoding='utf-8')
-                temp.replace(self.timer_file)
-            except OSError as error:
-                messagebox.showerror('Таймер', str(error), parent=window)
-                return
-            self.timer = settings
-            self.schedule_timer()
-            window.destroy()
-
-        ttk.Button(body, text='Сохранить', command=save).pack(fill='x', pady=(8, 0))
 
     def more_menu(self):
         menu = tk.Menu(self.root,tearoff=False)
@@ -400,7 +294,6 @@ class App:
             menu.add_command(label='Изменить строку',command=self.edit,accelerator='Enter')
             menu.add_command(label='Убрать строку',command=self.discard,accelerator='Del')
         menu.add_separator()
-        menu.add_command(label='Таймер',command=self.timer_settings)
         menu.add_command(label='Горячие клавиши',command=self.shortcuts)
         menu.update_idletasks()
         x = self.more.winfo_rootx()+self.more.winfo_width()-menu.winfo_reqwidth()
@@ -830,8 +723,6 @@ class App:
                             self.repeat()
                         else:
                             self.capture(kind == 'teach')
-                elif kind == 'timer_error':
-                    self.message.config(text=data,fg=WARN)
                 elif kind == 'keys':
                     self.update_keys(data)
                 elif data[0] == self.version:
