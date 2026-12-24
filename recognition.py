@@ -936,6 +936,43 @@ def retry_card_title(tile, api, catalog):
     return ''
 
 
+def side_panel(im, box, boxes):
+    x, y, w, h = box
+    if w > h*.62 or x > 3 or len(boxes)<2:
+        return False
+    # A sidebar has flat vertical bands with text confined to the far left.
+    region = im[y+4:y+h-4, x+3:x+w-3].astype(np.int16)
+    if not region.size:
+        return False
+    variation = np.max(np.abs(region-np.median(region,axis=0)),axis=2)
+    return (np.mean(variation < 12) > .87 and
+            np.mean(variation[:,region.shape[1]//2:] > 24) < .008)
+
+
+def split_wide_cards(im, box):
+    x,y,w,h = box
+    if not .48*w <= h <= 1.4*w:
+        return [box]
+    slot = round(w*76/148)
+    gray = cv.cvtColor(im[y:y+h,x+4:x+w-4], cv.COLOR_RGB2GRAY)
+    # A long pale quality rule marks the bottom of each wide card.
+    bright = (gray>102).mean(axis=1)>.82
+    rules = np.flatnonzero(bright & ~np.roll(bright,1) & ~np.roll(bright,-1))
+    ends = [int(r)+1 for r in rules if slot*.94 <= r+1 <= slot*1.35]
+    if not ends:
+        return [box]
+    end = ends[-1]
+    start = max(0,end-slot)
+    first = (x,y+start,w,end-start)
+    if h-end < slot*.87:
+        return [first] if h-end < slot*.48 else [box]
+    second = im[y+end:y+min(h,end+slot),x:x+w]
+    corner = second[:round(slot*.26),-round(w*.32):]
+    if np.count_nonzero(corner.min(axis=2)>145)<10 or not occupied(second):
+        return [box]
+    return [first,(x,y+end,w,len(second))]
+
+
 def inventory_toolbar(im, box, boxes):
     """Match a flat text bar above the inventory, including split tabs."""
     x, y, w, h = box
@@ -964,8 +1001,9 @@ def restore_header(im, box, boxes):
            for left,start,width,height in boxes):
         return box
     header = im[top+2:y-1,x:x+w].min(axis=2)
-    if header.size and all(np.count_nonzero(part>150)>=10 for part in
-                           (header[:,:w//3],header[:,-w//3:])):
+    if header.size and np.count_nonzero(header[:,-w//3:]>150)>=10 and (
+            np.count_nonzero(header[:,:w//3]>150)>=10 or
+            tight_counter(im[top:y+h,x:x+w]) is not None):
         return x, top, w, h+y-top
     return box
 
@@ -1017,7 +1055,10 @@ def scan(image, prices, samples, single=False, grid=None):
         gift_set = len(set(hints.values())-{None}) >= 3
         if not (single or grid or mail):
             boxes = [box for box in boxes if not inventory_toolbar(im, box, boxes)]
+            boxes = [box for box in boxes if not side_panel(im, box, boxes)]
             boxes = [restore_header(im, box, boxes) for box in boxes]
+            boxes = [part for box in boxes for part in split_wide_cards(im, box)]
+            boxes.sort(key=lambda box:(round(box[1]/12),box[0]))
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
             if (not single and not occupied(tile)) or (single and locked_empty(tile)):
@@ -1052,6 +1093,17 @@ def scan(image, prices, samples, single=False, grid=None):
                     method = 'Название'
                 if not name and not mail and h >= 90:
                     name = retry_card_title(tile, api, catalog)
+                if not mail and not name and qty and 1.8 < w/h < 2.1:
+                    # A colour match alone is insufficient to assign a saved price.
+                    centre = tile[h//4:3*h//4,w//4:3*w//4].astype(float)
+                    red,green,blue = centre.transpose(2,0,1)
+                    gift = None
+                    if ((red>green+10)&(green>blue+8)).mean()>.48:
+                        gift = 'маленькийподарок'
+                    elif ((blue>red+14)&(green>red+10)).mean()>.45:
+                        gift = 'обычныйподарок'
+                    if gift and gift_quantity(tile,api,digits)==qty:
+                        name, method, candidates = catalog[gift], 'Цвет и вес подарка', ()
                 if not name:
                     name,candidates = identify_icon(tile)
                     if norm(name) == 'огромныйподарок' and hint != name and mail:
