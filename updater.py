@@ -1,5 +1,7 @@
 """Portable Windows updater. Run through Updater.exe in the installation folder."""
 import hashlib
+import runpy
+import sys
 import io
 import os
 from pathlib import Path
@@ -87,7 +89,7 @@ def update(progress):
     return 'Установлена версия '+tag+'. Запустите Start.cmd.'
 
 
-def main():
+def main(startup=False):
     import msvcrt
     for key, sub in [('TCL_LIBRARY','tcl8.6'), ('TK_LIBRARY','tk8.6')]:
         os.environ[key] = str(ROOT/'python/tcl'/sub)
@@ -106,7 +108,8 @@ def main():
                 try:
                     msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
                 except OSError:
-                    raise RuntimeError('Закройте Loot Lens и другие окна обновления.')
+                    events.put(('busy', 'Loot Lens уже открыт или обновляется.'))
+                    return
                 result = update(lambda message: events.put(('progress', message)))
             events.put(('ok', result))
         except Exception as error:
@@ -117,6 +120,12 @@ def main():
             status, text = events.get_nowait()
             if status == 'progress':
                 label.config(text=text)
+            elif startup and status != 'busy':
+                if status == 'error':
+                    messagebox.showwarning('Loot Lens', 'Обновление недоступно. Запускаю установленную версию.\n'+text, parent=window)
+                window.destroy()
+                runpy.run_path(str(ROOT/'launch.py'),run_name='__main__')
+                return
             else:
                 dialog = messagebox.showinfo if status == 'ok' else messagebox.showerror
                 dialog('Loot Lens', text, parent=window)
@@ -132,4 +141,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main("--startup" in sys.argv[1:])
