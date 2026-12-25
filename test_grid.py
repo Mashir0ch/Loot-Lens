@@ -26,5 +26,25 @@ class InventoryGridTest(unittest.TestCase):
                                  [(x-left, y-top, w, h) for x, y, w, h in expected])
 
 
+    def test_wide_card_over_empty_row(self):
+        from recognition import recover_wide_cards, split_wide_cards
+        image = np.full((152,148,3),34,np.uint8)
+        image[75,4:-4] = 180
+        image[6:16,120:126] = image[6:16,128:134] = 220
+        image[60:70,8:20] = 220
+        card = (0,0,148,76)
+        self.assertEqual(split_wide_cards(image,(0,0,148,152)),[card])
+        self.assertEqual(recover_wide_cards(image,[],[card]),[card])
+        self.assertEqual(recover_wide_cards(image,[card],[card]),[card])
+
+    def test_header_above_category_rule(self):
+        from recognition import inventory_toolbar
+        image = np.full((182,317,3),52,np.uint8)
+        image[:10,24:67:2] = 210
+        image[23:28] = 31
+        header = (12,0,148,28)
+        self.assertTrue(inventory_toolbar(image,header,[header,(12,51,148,129)]))
+
+
 if __name__ == '__main__':
     unittest.main()

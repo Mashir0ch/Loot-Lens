@@ -38,3 +38,13 @@ class GiftWeightTest(unittest.TestCase):
                  patch('recognition.mail_count',return_value=None):
                 stacks = scan(bag.crop((0,0,66,76)),{},samples,single=True)
             self.assertEqual([(s.name,s.qty) for s in stacks],[(name,11)])
+
+    def test_whole_kg_needs_counter_evidence(self):
+        from recognition import gift_quantity
+        tile = np.zeros((76,148,3), dtype=np.uint8)
+        tile[6:16,120:126] = tile[6:16,128:134] = 220
+        for kg, counter, raw, expected in [(2,None,'10',10),(81,5,'405x',405),
+                                           (81,5,'5x',None)]:
+            with self.subTest(raw=raw), patch('recognition.read',
+                    side_effect=[f'{kg} кг',str(kg),raw,raw]*2):
+                self.assertEqual(gift_quantity(tile,None,None,counter=counter),expected)

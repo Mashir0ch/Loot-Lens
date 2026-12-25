@@ -772,11 +772,31 @@ def gift_quantity(tile, api, digits, tall=False, counter=None):
         grams, kg, fraction = match.groups()
         # Require a second independent reading of the numeric part.
         check = read(digits, pic)
-        # A lost decimal separator can inflate the weight tenfold. Only
-        # trust whole kg when they restore one missing leading 1.
-        if kg and not fraction and (not counter or str(int(kg)*5) != '1'+str(counter)):
-            continue
         if check != (grams or kg+(fraction or '')):
+            continue
+        if kg and not fraction:
+            # Whole kg may be an OCR decimal loss. Cross-check the top
+            # digits independently, even when the trailing x was clipped.
+            expected = str(int(kg)*5)
+            if counter and expected == '1'+str(counter):
+                return int(expected)
+            if counter == int(expected):
+                return counter
+            corner = tight_counter(tile)
+            if corner is None:
+                continue
+            for mode in (PSM.SINGLE_WORD, PSM.SINGLE_LINE):
+                raw = read(digits,corner,mode).lower().strip().rstrip('x')
+                if raw == expected:
+                    return int(expected)
+            # If only a suffix survived, require the full glyph count.
+            if counter and expected.endswith(str(counter)):
+                ink = corner.min(2)>130
+                cols = np.flatnonzero(ink.any(0))
+                runs = np.split(cols,np.flatnonzero(np.diff(cols)>1)+1)
+                if len(runs)==len(expected)+1 and all(
+                        ink[:,run].any(1).sum() >= .5*len(ink) for run in runs):
+                    return int(expected)
             continue
         if grams:
             return int(grams)//200
@@ -976,6 +996,30 @@ def side_panel(im, box, boxes):
             np.mean(variation[:,region.shape[1]//2:] > 24) < .008)
 
 
+def recover_wide_cards(im, boxes, regions):
+    """Use closed borders to recover a missing or vertically clipped wide slot."""
+    for x,y,w,h in regions:
+        if not 1.83 < w/h < 2.08 or w < 60:
+            continue
+        tile = im[y:y+h,x:x+w]
+        if (tile[-3:].min(2)>102).mean(1).max() < .8 or tight_counter(tile) is None:
+            continue
+        if np.count_nonzero(tile[-h//4:,:w//3].min(2)>145) < 10:
+            continue
+        # Keep intact grid crops, including their original sample alignment.
+        same = [(a,b,c,d) for a,b,c,d in boxes
+                if abs(a-x)<w*.06 and abs(c-w)<w*.1 and y <= b+d*.2 < y+h]
+        if any(abs(b-y)<4 and abs(d-h)<5 for a,b,c,d in same):
+            continue
+        if any(a < x+w*.5 < a+c and b <= y+h*.5 < b+d
+               for a,b,c,d in boxes if (a,b,c,d) not in same):
+            continue
+        if any(b+d > y+h+5 for a,b,c,d in same):
+            continue  # split_wide_cards handles stacked cards
+        boxes = [box for box in boxes if box not in same] + [(x,y,w,h)]
+    return boxes
+
+
 def split_wide_cards(im, box):
     x,y,w,h = box
     if not .48*w <= h <= 1.4*w:
@@ -991,6 +1035,9 @@ def split_wide_cards(im, box):
     end = ends[-1]
     start = max(0,end-slot)
     first = (x,y+start,w,end-start)
+    tail = im[y+end:y+h,x:x+w]
+    if len(tail) >= slot*.4 and not occupied(tail):
+        return [first]
     if h-end < slot*.87:
         return [first] if h-end < slot*.48 else [box]
     second = im[y+end:y+min(h,end+slot),x:x+w]
@@ -1005,15 +1052,15 @@ def inventory_toolbar(im, box, boxes):
     x, y, w, h = box
     if w < 3.5*h or y > h:
         return False
-    below = any(y+h-2 <= top <= y+h+.5*h and height >= 1.4*h
+    below = any(y+h-3 <= top <= y+h+1.1*h and height >= 1.4*h
                 and left < x+w and left+width > x
                 for left,top,width,height in boxes)
     if not below:
         return False
     inner = im[y+3:y+h-3, x+3:x+w-3].astype(np.int16)
-    background = np.median(inner,axis=(0,1))
+    background = np.median(inner,axis=1,keepdims=True)
     flat = np.max(np.abs(inner-background),axis=2) < 12
-    return flat.mean() > .83 and np.mean(np.ptp(inner,axis=2)>20) < .02
+    return flat.mean() > .80 and np.mean(np.ptp(inner,axis=2)>20) < .02
 
 
 def restore_header(im, box, boxes):
@@ -1085,6 +1132,7 @@ def scan(image, prices, samples, single=False, grid=None):
             boxes = [box for box in boxes if not side_panel(im, box, boxes)]
             boxes = [restore_header(im, box, boxes) for box in boxes]
             boxes = [part for box in boxes for part in split_wide_cards(im, box)]
+            boxes = recover_wide_cards(im, boxes, regions)
             boxes.sort(key=lambda box:(round(box[1]/12),box[0]))
         for x, y, w, h in boxes:
             tile = im[y:y+h, x:x+w]
