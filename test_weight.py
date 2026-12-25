@@ -18,3 +18,23 @@ class GiftWeightTest(unittest.TestCase):
                 stacks = scan(image,{},samples)
             self.assertEqual([s.qty for s in stacks],[5,4,1])
             self.assertIn('По весу',stacks[-1].source)
+
+    def test_whole_kg_restores_only_missing_leading_one(self):
+        from recognition import gift_quantity
+        tile = np.zeros((76,148,3), dtype=np.uint8)
+        with patch('recognition.read', side_effect=['28 кг','28']*5):
+            self.assertEqual(gift_quantity(tile,None,None,counter=40),140)
+            self.assertIsNone(gift_quantity(tile,None,None,counter=14))
+            self.assertIsNone(gift_quantity(tile,None,None))
+
+    def test_right_clipped_bag(self):
+        with Image.open(ROOT/'tests/mixed.png') as image:
+            bag = image.crop((2,89,76,165))
+            tile = np.asarray(bag)
+            name = 'Скромный подарок'
+            samples = [(name,74/76,signature(tile),tile)]
+            with patch('recognition.gift_quantity',return_value=11), \
+                 patch('recognition.count',return_value=None), \
+                 patch('recognition.mail_count',return_value=None):
+                stacks = scan(bag.crop((0,0,66,76)),{},samples,single=True)
+            self.assertEqual([(s.name,s.qty) for s in stacks],[(name,11)])

@@ -749,7 +749,7 @@ def gift_grams(tile, unit):
             return int(scores[0][1])//2
 
 
-def gift_quantity(tile, api, digits, tall=False):
+def gift_quantity(tile, api, digits, tall=False, counter=None):
     h, w = tile.shape[:2]
     # The weight label has the same font on one- and two-slot cards.
     unit = min(h, w*76/74)
@@ -772,7 +772,11 @@ def gift_quantity(tile, api, digits, tall=False):
         grams, kg, fraction = match.groups()
         # Require a second independent reading of the numeric part.
         check = read(digits, pic)
-        if (kg and not fraction) or check != (grams or kg+(fraction or '')):
+        # A lost decimal separator can inflate the weight tenfold. Only
+        # trust whole kg when they restore one missing leading 1.
+        if kg and not fraction and (not counter or str(int(kg)*5) != '1'+str(counter)):
+            continue
+        if check != (grams or kg+(fraction or '')):
             continue
         if grams:
             return int(grams)//200
@@ -836,7 +840,7 @@ MAIL_STROKES = {
 }
 
 
-def mail_digits(band, mask, digits):
+def mail_digits(band, mask, digits, stems_only=False):
     # The leading x is shorter than the digits and shares their baseline.
     # Split the runs before OCR so x and the first digit cannot become one x.
     columns = np.flatnonzero(mask.any(axis=0))
@@ -858,13 +862,31 @@ def mail_digits(band, mask, digits):
         return
     left,right = runs[1][0],runs[-1][-1]+1
     count = len(runs)-1
+    # Tesseract often reads the angled tip of a thin 1 as a 4.
+    ones = []
+    fours = []
+    for run in runs[1:]:
+        body = mask[top+height//3:bottom,run]
+        bar = body[len(body)//3:2*len(body)//3+1]
+        fours.append(.62*height <= len(run) <= height and
+                     bar.sum(1).max() >= len(run)*.86 and
+                     body[:,len(run)//2:].sum(0).max() >= .85*len(body) and
+                     body[-1].sum() <= max(2,height*.3))
+        ones.append(len(run) <= height*.61 and
+                    body.sum(0).max() >= .8*len(body) and
+                    body.sum(1).max() <= max(2, height*.28))
+    if any(ones) and all(a or b for a,b in zip(ones,fours)):
+        return int(''.join('1' if one else '4' for one in ones))
+    if stems_only:
+        return
     crop = band[max(0,top-1):bottom+1,left-1:right+1]
     digits.SetVariable('tessedit_char_whitelist','0123456789')
     try:
         for pic in (crop, np.where(crop>130,235,32).astype('uint8')):
             text = read(digits,pic,PSM.SINGLE_WORD).strip()
             if text.isdecimal() and len(text)==count and int(text):
-                return int(text)
+                return int(''.join('1' if one and digit=='4' else digit
+                                   for digit,one in zip(text,ones)))
     finally:
         digits.SetVariable('tessedit_char_whitelist','0123456789xX')
 
@@ -876,6 +898,11 @@ def mail_count(tile, digits):
     band = tile[round(h*.70):round(h*.96),round(w*.06):round(w*.97)]
     light = band.min(2)
     mask = (light > 148) & (np.ptp(band,axis=2)<42)
+    soft = (light > 95) & (np.ptp(band,axis=2)<42)
+    if soft[:,-round(w*.18):].any():
+        narrow = mail_digits(band,soft,digits,stems_only=True)
+        if narrow:
+            return narrow
     if mask.sum()<12 or not mask[:,-round(w*.18):].any():
         return
     rows,cols = np.where(mask)
@@ -1065,6 +1092,16 @@ def scan(image, prices, samples, single=False, grid=None):
                 continue
             candidates = ()
             name = similar(tile, samples) or aligned_sample(tile, samples)
+            if not name and not mail and x+w >= im.shape[1]-2 and .80 < w/h < .95:
+                # The selection may cut off the right edge of a one-slot card.
+                # Compare the same visible area of the saved artwork.
+                clipped = []
+                for label, aspect, _, original in samples:
+                    if norm(label) == 'скромныйподарок' and .94 < aspect < 1.04:
+                        part = original[:, :round(original.shape[0]*w/h)]
+                        clipped.append((label, w/h, signature(part), part))
+                if similar(tile, clipped) and gift_quantity(tile, api, digits):
+                    name = clipped[0][0]
             method = 'Мой образец'
             box = (x,y,w,h)
             qty = mail.get(box) or count(tile, digits)
@@ -1128,7 +1165,7 @@ def scan(image, prices, samples, single=False, grid=None):
                 if ((r>g*1.6)&(r>b*1.45)&(r>55)).mean() < .045:
                     candidates, name, method = (name,), '', 'Проверь подарок'
             if not mail and norm(name) in GIFT_NAMES:
-                checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'})
+                checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'}, counter=qty)
                 if not checked and qty in (None,4) and norm(name)=='скромныйподарок' and single_gift_counter(tile):
                     qty = 1
                     method += ' · По форме цифры'
