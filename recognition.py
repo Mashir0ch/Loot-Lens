@@ -1029,6 +1029,33 @@ def split_wide_cards(im, box):
     # A long pale quality rule marks the bottom of each wide card.
     bright = (gray>102).mean(axis=1)>.82
     rules = np.flatnonzero(bright & ~np.roll(bright,1) & ~np.roll(bright,-1))
+    # A wide item may sit above two independent cells. The initial crop
+    # sometimes starts halfway down the artwork, so anchor on the bottom rule.
+    for rule in rules:
+        end = int(rule)+1
+        top = y+end-slot
+        if not (w >= 56 and slot*.25 <= end <= slot*1.35 and top >= 0 and h-end >= slot*.92):
+            continue
+        bottom = min(y+h,y+end+slot)
+        lower = im[y+end:bottom,x:x+w]
+        borders = rule_mask(cv.cvtColor(lower,cv.COLOR_RGB2GRAY))
+        mid = w//2
+        if borders[3:-3,mid-3:mid+4].mean(0).max() < .6:
+            continue
+        upper = im[top:y+end,x:x+w]
+        if tight_counter(upper) is None:
+            continue
+        cells = []
+        for left,right in ((0,mid),(mid,w)):
+            cell = lower[:,left:right]
+            # A faint central lock can pass the contrast test on a flat crop.
+            inside = cell[3:-3,3:-3]
+            if inside.max() < 115 and np.ptp(inside,axis=2).max() < 15:
+                continue
+            if occupied(cell):
+                cells.append((x+left,y+end,right-left,len(cell)))
+        if cells:
+            return [(x,top,w,slot),*cells]
     ends = [int(r)+1 for r in rules if slot*.94 <= r+1 <= slot*1.35]
     if not ends:
         return [box]

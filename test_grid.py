@@ -46,5 +46,18 @@ class InventoryGridTest(unittest.TestCase):
         self.assertTrue(inventory_toolbar(image,header,[header,(12,51,148,129)]))
 
 
+    def test_wide_above_item_and_lock(self):
+        from recognition import split_wide_cards
+        image = np.full((176,148,3),34,np.uint8)
+        image[81,4:-4] = 180
+        image[12:22,120:126] = image[12:22,128:134] = 220
+        image[82:158,74] = 0
+        image[110:128,105:116] = 102
+        image[92:104,54:67] = 220
+        for top in (6,48):
+            self.assertEqual(split_wide_cards(image,(0,top,148,176-top)),
+                             [(0,6,148,76),(0,82,74,76)])
+
+
 if __name__ == '__main__':
     unittest.main()
