@@ -2,7 +2,7 @@ import ctypes
 from ctypes import wintypes
 import sys
 import queue
-import threading
+from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from decimal import Decimal, InvalidOperation
@@ -11,11 +11,15 @@ import numpy as np
 from recognition import group_stacks, scan, similar, NAMES, norm, overlaps
 import catalog
 
-BG = '#10171e'
-PANEL = '#19242f'
-INK = '#f1f5f8'
-MUTED = '#9bafbf'
-MINT = '#78e5c1'
+BG = '#101010'
+PANEL = '#191919'
+RAISED = '#252525'
+WELL = '#1d1d1d'
+LINE = '#333333'
+INK = '#f6f5f3'
+MUTED = '#a5a3a2'
+ACCENT = '#ff594e'
+ACTIVE = '#382522'
 WARN = '#ffcb81'
 FONT = 'Segoe UI' if sys.platform == 'win32' else 'DejaVu Sans'
 from keys import Shortcuts, ACTIONS, MODS, KEYS
@@ -34,6 +38,8 @@ def price(text):
             if raw.endswith(suffix):
                 raw, factor = raw[:-len(suffix)],scale
                 break
+        if not raw.replace('.', '', 1).isdecimal() or len(raw)>24:
+            raise ValueError
         value = Decimal(raw)*factor
         if value.is_finite() and 0 <= value <= 10**12 and value*100 == int(value*100):
             return int(value*100)
@@ -48,10 +54,155 @@ def label(parent, text, size=10, color=INK, bold=False):
 
 
 def button(parent, text, command, primary=False):
-    return tk.Button(parent, text=text, command=command, font=(FONT, 10, 'bold'),
-                     bg=MINT if primary else '#2a3a49', fg=BG if primary else INK,
-                     relief='flat', bd=0, padx=14, pady=9, cursor='hand2',
-                     activebackground='#abeedc', activeforeground=BG)
+    base = INK if primary else RAISED
+    hover = '#dddddd' if primary else '#383838'
+    btn = tk.Button(parent,text=text,command=command,font=(FONT,10,'bold' if primary else 'normal'),
+                    bg=base,fg='#141414' if primary else INK, disabledforeground='#858382',
+                    relief='flat',bd=0,padx=14,pady=8,highlightthickness=0,cursor='hand2',
+                    activebackground=hover,activeforeground=BG if primary else INK)
+    btn.bind('<Enter>',lambda e:btn.config(bg=hover) if btn['state']!='disabled' else None)
+    btn.bind('<Leave>',lambda e:btn.config(bg=base))
+    corners(btn,7,parent['bg'])
+    return btn
+
+
+def symbol(kind, size, color=ACCENT):
+    """Render scalable line icons without relying on Windows symbol fonts."""
+    from PIL import ImageDraw
+    img = Image.new('RGBA',(192,192))
+    pen = ImageDraw.Draw(img)
+    def line(*points, ink=color):
+        pen.line([(int(x*8),int(y*8)) for x,y in points],fill=ink,
+                 width=5 if kind=='crate' else 14,joint='curve')
+    if kind in ('scan','crate'):
+        for x,y,s,t in ((2,2,1,1),(22,2,-1,1),(2,22,1,-1),(22,22,-1,-1)):
+            line((x+4*s,y),(x,y),(x,y+4*t))
+        if kind=='scan':
+            line((2,12),(22,12))
+    if kind in ('crate','items'):
+        pen.polygon([(96,32),(153,63),(153,129),(96,161),(39,129),(39,63)],fill=ACTIVE)
+        line((5,8),(12,4),(19,8),(19,16),(12,20),(5,16),(5,8),(12,12),(19,8))
+        line((12,12),(12,20))
+        line((8.5,6),(15.5,10),(15.5,13))
+    if kind=='file':
+        line((2,20),(2,5),(9,5),(12,8),(22,8),(22,20),(2,20))
+        line((2,11),(22,11))
+    if kind=='copy':
+        pen.rounded_rectangle((70,68,168,173),radius=15,outline=color,width=13)
+        line((5,15),(3,15),(3,3),(15,3),(15,5))
+    return ImageTk.PhotoImage(img.resize((size,size),Image.Resampling.LANCZOS))
+
+
+def decorate(btn, kind, color=INK):
+    btn.icon = symbol(kind,19,color)
+    btn.config(image=btn.icon,compound='left')
+
+
+def corners(widget, radius, outside, border=None):
+    """Antialiased corner masks. The native Tk button keeps focus and bindings."""
+    from PIL import ImageDraw
+    n = radius*4
+    image = Image.new('RGBA',(2*n,2*n),outside)
+    ImageDraw.Draw(image).ellipse((0,0,2*n-1,2*n-1),fill=(0,0,0,0),outline=border,width=4)
+    corner = image.crop((0,0,n,n)).resize((radius,radius),Image.Resampling.LANCZOS)
+    for x,y,anchor in ((0,0,'nw'),(0,1,'sw'),(1,1,'se'),(1,0,'ne')):
+        photo = ImageTk.PhotoImage(corner)
+        part = tk.Label(widget,image=photo,bd=0,highlightthickness=0,bg=widget['bg'])
+        part.photo = photo
+        part.place(relx=x,rely=y,anchor=anchor,bordermode='outside')
+        if isinstance(widget,tk.Button):
+            part.bind('<Button-1>',lambda e:widget.invoke())
+        corner = corner.transpose(Image.Transpose.ROTATE_90)
+
+
+# Poligon tempo/brand.webp. Embed a small PNG for compatibility with the
+# existing updater, which checks an exact list of files.
+BRAND = (
+    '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'
+    'X43h/x/LK7xyQ/H7ZgAAAABJRU5ErkJggg=='
+)
 
 
 def preview(parent, image, limit):
@@ -89,7 +240,7 @@ def rectangle(root, image, x, y, callback, full=True):
     canvas.photo = photo
     canvas.create_image(0,0,image=photo,anchor='nw')
     if full:
-        canvas.create_rectangle(18,18,415,56,fill=BG,outline=MINT,tags='hint')
+        canvas.create_rectangle(18,18,415,56,fill=BG,outline=ACCENT,tags='hint')
         canvas.create_text(32,37,anchor='w',text='Обведи предметы мышью    ·    Esc для отмены',
                            font=(FONT,11),fill=INK,tags='hint')
     start = []
@@ -107,7 +258,7 @@ def rectangle(root, image, x, y, callback, full=True):
     def move(e):
         if start:
             canvas.delete('box')
-            canvas.create_rectangle(*start, e.x, e.y, outline=MINT, width=2, tags='box')
+            canvas.create_rectangle(*start, e.x, e.y, outline=ACCENT, width=2, tags='box')
 
     def release(e):
         if not start:
@@ -149,7 +300,7 @@ def save_feedback(original, rows, totals):
     stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
     report = Image.new('RGB',(1120,240+max(1,len(rows))*68),BG)
     draw = ImageDraw.Draw(report)
-    draw.text((22,15),'Loot Lens 2.22   /   '+stamp,font=font,fill=MINT)
+    draw.text((22,15),'PoligonLoot 2.23   /   '+stamp,font=font,fill=ACCENT)
     headings = ('Предмет','Штук','Цена, ₽','Сумма, ₽')
     def line(y, values, child=False):
         for i,(x,text) in enumerate(zip((110,620,840,1096),values)):
@@ -177,7 +328,7 @@ def save_feedback(original, rows, totals):
     for i,(discount,cents) in enumerate(totals.items()):
         title = f'−{discount}%' if discount else 'Итого'
         draw.text((1096,report.height-128+38*i),title+'    '+amount(cents)+' ₽',
-                  font=font,fill=INK if discount else MINT,anchor='rt')
+                  font=font,fill=INK if discount else ACCENT,anchor='rt')
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         path = Path(temp)
         original.save(path/'1-Выделение.png')
@@ -189,75 +340,128 @@ class App:
     def __init__(self, root):
         self.root = root
         self.events = queue.Queue()
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='PoligonOCR')
+        self.pending = None
+        root.protocol('WM_DELETE_WINDOW',self.close)
         self.keys = Shortcuts(self.events)
         self.grid = None
         self.teaching = False
         self.stacks = []
+        self.group_members = {}
+        self.groups = {}
         self.image = None
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('Loot Lens 2.22')
+        root.title('PoligonLoot 2.23')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
         style.theme_use('clam')
-        style.configure('Treeview', background=PANEL, fieldbackground=PANEL,
-                        foreground=INK, rowheight=58, font=(FONT,11), borderwidth=0)
-        style.map('Treeview', background=[('selected','#284958')],foreground=[('selected',INK)])
-        style.configure('Treeview.Heading', background='#22313f', foreground=MUTED,
-                        font=(FONT,10), padding=8, relief='flat')
-        style.map('Treeview.Heading',background=[('active','#22313f')])
-        style.configure('TEntry', fieldbackground='#fff',foreground=BG, padding=6)
+        style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,
+                        rowheight=58,font=(FONT,11),borderwidth=0,lightcolor=PANEL,
+                        darkcolor=PANEL,bordercolor=PANEL)
+        style.map('Treeview',background=[('selected',ACTIVE)],foreground=[('selected',INK)])
+        style.configure('Treeview.Heading',background=WELL,foreground=MUTED,
+                        font=(FONT,10),padding=9,relief='flat',
+                        lightcolor=WELL,darkcolor=WELL,bordercolor=WELL)
+        style.map('Treeview.Heading',background=[('active',WELL)])
+        style.configure('Vertical.TScrollbar',background=LINE,troughcolor=PANEL,
+                        bordercolor=PANEL,arrowcolor=MUTED,lightcolor=LINE,darkcolor=LINE)
+        style.map('Vertical.TScrollbar',background=[('active','#505050')])
+        for item in ('TEntry','TCombobox'):
+            style.configure(item,fieldbackground='#161616',foreground=INK,padding=6,
+                            background=WELL,arrowcolor=MUTED,insertcolor=INK,
+                            lightcolor=LINE,darkcolor=LINE,bordercolor=LINE)
+            style.map(item,fieldbackground=[('readonly',WELL)],bordercolor=[('focus',ACCENT)],
+                      foreground=[('readonly',INK)])
+        root.option_add('*TCombobox*Listbox.background',PANEL)
+        root.option_add('*TCombobox*Listbox.foreground',INK)
+        root.option_add('*TCombobox*Listbox.selectBackground',ACTIVE)
+        import base64, io
+        mark = Image.open(io.BytesIO(base64.b64decode(BRAND)))
+        self.logo = ImageTk.PhotoImage(mark.resize((52,52),Image.Resampling.LANCZOS))
+        root.iconphoto(True,self.logo)
+        header = tk.Frame(root,bg=BG)
+        header.pack(fill='x')
+        tk.Label(header,image=self.logo,bg=BG).pack(side='left',padx=(16,2),pady=6)
+        label(header,'PoligonLoot',17,INK,True).pack(side='left',padx=(0,30))
+        tab = tk.Frame(header,bg=BG)
+        tab.pack(side='left',fill='y',padx=8)
+        tk.Frame(tab,height=2,bg=ACCENT).pack(side='bottom',fill='x')
+        title = label(tab,'Оценка',10,INK)
+        decorate(title,'items')
+        title.pack(expand=True)
+        for text,action in [('Мои предметы',self.library),('Ещё ▾',self.more_menu)]:
+            nav = tk.Button(header,text=text,command=action,bg=BG,fg='#c1bfbe',bd=0,
+                            cursor='hand2',relief='flat',highlightthickness=0,padx=15,
+                            activebackground=RAISED,activeforeground=INK)
+            nav.bind('<Enter>',lambda e:e.widget.config(bg=PANEL))
+            nav.bind('<Leave>',lambda e:e.widget.config(bg=BG))
+            nav.pack(side='left',fill='y')
+            self.more = nav
+        label(header,'STALZONE',9,MUTED).pack(side='right',padx=22)
+        tk.Frame(root,height=1,bg=LINE).pack(fill='x')
         top = tk.Frame(root,bg=BG)
-        top.pack(fill='x', padx=16, pady=14)
+        top.pack(fill='x',padx=18,pady=16)
         self.capture_button = button(top,'Выделить область',self.capture,True)
+        decorate(self.capture_button,'scan','#141414')
         self.capture_button.pack(side='left')
-        button(top,'Открыть файл',self.open_file).pack(side='left',padx=8)
-        self.more = button(top,'Ещё ▾',self.more_menu)
-        self.more.pack(side='right')
-        button(top,'Мои предметы',self.library).pack(side='right',padx=8)
+        load = button(top,'Открыть файл',self.open_file)
+        decorate(load,'file')
+        load.pack(side='left',padx=9)
+        self.stats = label(top,'',10,MUTED)
+        self.stats.pack(side='right')
         self.update_keys()
         top.update_idletasks()
-        minimum = min(root.winfo_screenwidth()-20,max(720,top.winfo_reqwidth()+55))
-        root.minsize(minimum,435)
-        root.geometry(f'{max(minimum, min(830,root.winfo_screenwidth()-20))}x615')
+        minimum = min(root.winfo_screenwidth()-20,max(780,top.winfo_reqwidth()+310))
+        root.minsize(minimum,505)
+        root.geometry(f'{max(minimum,min(982,root.winfo_screenwidth()-20))}x{min(685,root.winfo_screenheight()-70)}')
         summary = tk.Frame(root,bg=BG)
-        summary.pack(side='bottom',fill='x',padx=18,pady=14)
-        summary.columnconfigure(0, weight=1)
-        self.stats = label(summary,'',10,MUTED)
-        self.stats.grid(row=0,column=0,sticky='w')
+        summary.pack(side='bottom',fill='x',padx=18,pady=(0,16))
+        footer = tk.Frame(root,bg=BG)
+        footer.pack(side='bottom',fill='x',padx=18,pady=9)
+        footer.columnconfigure(0,weight=1)
         self.review = None
-        self.feedback = tk.Frame(summary,bg=BG)
-        self.feedback.grid(row=1,column=0,rowspan=2,sticky='w')
-        self.question = label(self.feedback,'Всё верно?',11)
+        self.feedback = tk.Frame(footer,bg=BG)
+        self.feedback.grid(row=0,column=1,sticky='e')
+        self.question = label(self.feedback,'Всё верно?',10)
         self.question.pack(side='left')
         self.yes = button(self.feedback,'✓',lambda:self.rate(True))
         self.no = button(self.feedback,'✗',lambda:self.rate(False))
-        for control, color in ((self.yes,MINT),(self.no,'#ff8383')):
-            control.config(fg=color,font=('Segoe UI Symbol' if sys.platform=='win32' else FONT,14))
+        for control,color in ((self.yes,INK),(self.no,ACCENT)):
+            control.config(fg=color,padx=11,pady=3,
+                           font=('Segoe UI Symbol' if sys.platform=='win32' else FONT,13))
         self.feedback.grid_remove()
         self.totals = {}
         self.copy_buttons = {}
         self.copy_timer = None
-        for row, discount in enumerate((0, 2, 5)):
-            title = f'−{discount}%' if discount else 'Итого'
-            label(summary,title,11,INK).grid(row=row,column=1,sticky='e',padx=10)
-            value = label(summary,'0 ₽',14 if discount else 20,INK if discount else MINT,True)
-            value.grid(row=row,column=2,sticky='e')
-            copy = button(summary,'Копировать',lambda d=discount:self.copy_total(d))
-            copy.config(width=12)
-            copy.grid(row=row,column=3,padx=(10,0),pady=2)
+        for col,discount in enumerate((0,2,5)):
+            summary.columnconfigure(col,weight=1,uniform='totals')
+            panel = tk.Frame(summary,bg=PANEL,highlightthickness=1,
+                             highlightbackground=LINE if discount else '#764039')
+            corners(panel,15,BG,panel['highlightbackground'])
+            panel.grid(row=0,column=col,sticky='nsew',padx=(5 if col else 0,5 if col<2 else 0))
+            title = f'После вычета {discount}%' if discount else 'Итого'
+            label(panel,title,10,MUTED,True).pack(anchor='w',padx=13,pady=(10,0))
+            value = label(panel,'0 ₽',17,INK if discount else ACCENT,True)
+            value.pack(anchor='w',padx=13,pady=(2,7))
+            copy = button(panel,'Копировать',lambda d=discount:self.copy_total(d))
+            decorate(copy,'copy',MUTED)
+            copy.config(pady=5)
+            copy.pack(fill='x',padx=12,pady=(0,11))
             self.totals[discount] = value
             self.copy_buttons[discount] = copy
-        self.total = self.totals[0]
-        self.copy_button = self.copy_buttons[0]
-        self.message = label(root,'',10,MUTED)
+        self.message = label(footer,'',10,MUTED)
         self.message.bind('<Configure>',lambda e:self.message.config(wraplength=max(200,e.width-8)))
-        self.message.pack(side='bottom',fill='x',padx=18,pady=(9,0))
-        self.frame = tk.Frame(root,bg=PANEL)
-        self.frame.pack(fill='both',expand=True,padx=16)
+        self.message.grid(row=0,column=0,sticky='ew')
+        self.frame = tk.Frame(root,bg=PANEL,highlightbackground=LINE,highlightthickness=1)
+        corners(self.frame,15,BG,LINE)
+        self.frame.pack(fill='both',expand=True,padx=18)
+        self.frame.config(padx=10,pady=10)
         self.empty = tk.Frame(self.frame,bg=PANEL)
+        self.crate = symbol('crate',76)
+        tk.Label(self.empty,image=self.crate,bg=PANEL).pack(pady=(0,8))
         self.empty_label = label(self.empty,'',15,INK,True)
         self.empty_label.pack()
         self.empty_help = label(self.empty,'',10,MUTED)
@@ -271,6 +475,8 @@ class App:
         self.bar = ttk.Scrollbar(self.frame,orient='vertical',command=self.table.yview)
         self.table.config(yscrollcommand=self.bar.set)
         self.table.tag_configure('review',foreground=WARN)
+        self.table.tag_configure('alternate',background='#1e1e1e')
+        self.table.tag_configure('child',background=BG,foreground=MUTED)
         self.table.bind('<Double-1>', self.double)
         self.table.bind('<Return>',lambda e:self.edit())
         self.table.bind('<Delete>',lambda e:self.discard())
@@ -279,8 +485,12 @@ class App:
         self.refresh()
         self.poll()
 
+    def close(self):
+        self.executor.shutdown(wait=False, cancel_futures=True)
+        self.root.destroy()
+
     def more_menu(self):
-        menu = tk.Menu(self.root,tearoff=False)
+        menu = tk.Menu(self.root,tearoff=False,bg=PANEL,fg=INK,activebackground=ACTIVE,activeforeground=INK)
         menu.add_command(label='Запомнить предмет',command=lambda:self.capture(True),
                          accelerator=self.keys.mapping['teach'])
         if self.image is not None and not self.reading:
@@ -304,7 +514,7 @@ class App:
         if not ident or self.reading:
             return
         self.table.selection_set(ident)
-        menu = tk.Menu(self.root,tearoff=False)
+        menu = tk.Menu(self.root,tearoff=False,bg=PANEL,fg=INK,activebackground=ACTIVE,activeforeground=INK)
         menu.add_command(label='Изменить',command=self.edit,accelerator='Enter')
         menu.add_command(label='Убрать из расчёта',command=self.discard,accelerator='Del')
         self.popup(menu,event.x_root,event.y_root)
@@ -343,7 +553,7 @@ class App:
         win.transient(self.root)
         win.grab_set()
         fields = {}
-        label(win,'Горячие клавиши',13,MINT,True).pack(anchor='w',pady=8)
+        label(win,'Горячие клавиши',13,ACCENT,True).pack(anchor='w',pady=8)
         for action,title in ACTIONS.items():
             row = tk.Frame(win,bg=PANEL)
             row.pack(fill='x',pady=7)
@@ -390,7 +600,7 @@ class App:
         self.capture_button.config(text=text)
         if hasattr(self,'table'):
             self.root.update_idletasks()
-            self.root.minsize(min(self.root.winfo_screenwidth()-20,max(720,self.capture_button.master.winfo_reqwidth()+55)),365)
+            self.root.minsize(min(self.root.winfo_screenwidth()-20,max(780,self.capture_button.winfo_reqwidth()+470)),505)
         if missing:
             messagebox.showinfo('Горячие клавиши','Занято или недоступно — '+', '.join(missing)+
                                 '. Выбери другое сочетание в «Клавиши».')
@@ -410,7 +620,7 @@ class App:
         canvas.pack()
         canvas.photo = ImageTk.PhotoImage(image)
         canvas.create_image(0,0,image=canvas.photo,anchor='nw')
-        label(win,'Перетащи линию мышью к границе предметов.',10,MINT).pack(pady=5)
+        label(win,'Перетащи линию мышью к границе предметов.',10,ACCENT).pack(pady=5)
         fields = []
         dims = (self.image.width,self.image.height)
         scale = (image.width/dims[0],image.height/dims[1])
@@ -421,7 +631,7 @@ class App:
                 for value in axis[1:-1]:
                     offset = value*scale[n]
                     points = (0,offset,image.width,offset) if n else (offset,0,offset,image.height)
-                    canvas.create_line(*points,fill=MINT,width=2,tags='grid')
+                    canvas.create_line(*points,fill=ACCENT,width=2,tags='grid')
 
         def reset_axis(n):
             value = fields[n].get()
@@ -489,7 +699,7 @@ class App:
             self.root.clipboard_clear()
             self.root.clipboard_append(amount(self.amounts[discount]).replace(' ', ''))
         except tk.TclError:
-            messagebox.showerror('Loot Lens', 'Буфер обмена занят. Попробуйте ещё раз.')
+            messagebox.showerror('PoligonLoot', 'Буфер обмена занят. Попробуйте ещё раз.')
             return
         if self.copy_timer:
             self.root.after_cancel(self.copy_timer)
@@ -504,6 +714,9 @@ class App:
 
     def refresh(self):
         prices = catalog.prices()
+        expanded = {self.group_members[key] for key in self.groups
+                    if self.table.item(key,'open')}
+        self.group_members = {}
         self.table.delete(*self.table.get_children())
         self.photos = []
         self.groups = {}
@@ -538,13 +751,16 @@ class App:
             quantity = str(qty) + (' + ?' if missing else '') if qty else 'Указать'
             values = [title,quantity,amount(unit) if unit is not None else 'Указать',cost,status]
             self.table.insert(parent,'end',iid=ident,image=self.photos[indices[0]],values=values,
-                              tags=('review',) if issues else ())
-        for group in groups:
+                              tags=('review',) if issues else ('child',) if parent else ('alternate',) if row%2 else ())
+        for row,group in enumerate(groups):
             parent = ''
             if len(group)>1:
                 parent = 'g'+str(group[0])
                 self.groups[parent] = group
                 insert('',group,parent)
+                self.group_members[parent] = tuple(id(self.stacks[i]) for i in group)
+                if self.group_members[parent] in expanded:
+                    self.table.item(parent,open=True)
             for i in group:
                 insert(parent,[i],str(i))
         self.amounts = {}
@@ -554,20 +770,22 @@ class App:
             value.config(text=amount(cents)+' ₽')
             self.copy_buttons[discount].config(state='normal' if counted else 'disabled', text='Копировать')
         missing = len(self.stacks)-counted
-        summary = f'{pieces} шт.   ·   Стопок в расчёте {counted} из {len(self.stacks)}'
+        summary = f'{pieces} шт.   ·   Учтено {counted} из {len(self.stacks)} стопок'
         self.stats.config(text=summary if self.stacks else '',fg=WARN if missing else MUTED)
         if self.stacks:
             self.empty.place_forget()
             self.bar.pack(side='right',fill='y')
             self.table.pack(fill='both',expand=True)
-            self.table.selection_set(self.table.get_children()[0])
+            first = self.table.get_children()[0]
+            self.table.selection_set(first)
+            self.table.focus(first)
             self.selection_hint()
         else:
             self.table.pack_forget()
             self.bar.pack_forget()
             self.empty.place(relx=.5,rely=.5,anchor='center')
-            self.empty_label.config(text='Выдели инвентарь на экране' if self.image is None else 'Предметы не найдены')
-            self.empty_help.config(text='Или открой готовый скриншот.' if self.image is None else 'Проверь границы ячеек в меню «Ещё → Настроить сетку».')
+            self.empty_label.config(text='Выдели область инвентаря' if self.image is None else 'Предметы не найдены')
+            self.empty_help.config(text='Нажми «Выделить область» или открой скриншот.' if self.image is None else 'Проверь границы ячеек в меню «Ещё → Настроить сетку».')
             self.message.config(text='')
 
     def quick_price(self, name):
@@ -575,7 +793,7 @@ class App:
         win.title('Цена за штуку')
         win.transient(self.root)
         win.grab_set()
-        label(win,name,13,MINT,True).pack(anchor='w')
+        label(win,name,13,ACCENT,True).pack(anchor='w')
         qty = sum(s.qty or 0 for s in self.stacks if s.name == name)
         label(win,'Цена за штуку, ₽').pack(anchor='w',pady=6)
         cents = catalog.prices().get(name)
@@ -591,7 +809,7 @@ class App:
                 result.config(text='Укажи цену за штуку')
         def save():
             try:
-                catalog.save(name,price(value.get()),[s.image for s in self.stacks if s.name == name])
+                catalog.save(name,price(value.get()))
             except Exception as exc:
                 return messagebox.showerror('Цена',str(exc),parent=win)
             win.destroy()
@@ -620,7 +838,7 @@ class App:
         return 'break'
 
     def capture(self, teach=False):
-        if self.selecting or self.root.grab_current():
+        if self.selecting or self.root.grab_current() or (teach and self.reading):
             return
         self.teaching = teach
         self.selecting = True
@@ -682,7 +900,7 @@ class App:
                 return
             self.yes.pack_forget()
             self.no.pack_forget()
-            self.question.config(text='Сохранено в «Скрины»',fg=MINT)
+            self.question.config(text='Сохранено в «Скрины»',fg=ACCENT)
         self.review = None
 
     def repeat(self):
@@ -695,7 +913,12 @@ class App:
         self.version += 1
         version = self.version
         grid = self.grid
-        prices, samples = catalog.saved_names(), catalog.samples()
+        try:
+            prices, samples = catalog.saved_names(), catalog.samples()
+        except catalog.sqlite3.Error as exc:
+            self.reading = False
+            messagebox.showerror('Мои предметы',str(exc),parent=self.root)
+            return
         if not teach:
             self.feedback.grid_remove()
             self.review = None
@@ -711,7 +934,9 @@ class App:
                 self.events.put(('done',(version,values,bounds,teach)))
             except Exception as exc:
                 self.events.put(('error',(version,str(exc))))
-        threading.Thread(target=worker,daemon=True).start()
+        if self.pending:
+            self.pending.cancel()
+        self.pending = self.executor.submit(worker)
 
     def poll(self):
         try:
@@ -753,7 +978,7 @@ class App:
                         self.table.selection_set(ident)
                         self.edit()
         finally:
-            self.root.after(90,self.poll)
+            self.root.after(45 if self.reading else 90,self.poll)
 
     def manual(self):
         if self.image is not None and not self.reading:
@@ -807,12 +1032,13 @@ class App:
             field['values'] = [n for n in names if term in norm(n)]
         field = ttk.Combobox(win,textvariable=name,width=38,postcommand=choices)
         field.pack(fill='x',pady=6,ipady=4)
+        auto_cost = cost.get()
         def fill(*_):
+            nonlocal auto_cost
             value = name.get().strip()
-            if value in prices:
-                cost.set(amount(prices[value]))
-            elif value in saved or (stack and current in prices and cost.get() == amount(prices[current])):
-                cost.set('')
+            if value in saved or (stack and cost.get() == auto_cost):
+                auto_cost = amount(prices[value]) if value in prices else ''
+                cost.set(auto_cost)
         name.trace_add('write',fill)
         if suggestions:
             label(win,'Похожие иконки  ·  выбери название или введи своё',9,WARN).pack(anchor='w')
@@ -827,7 +1053,7 @@ class App:
         if stack:
             if members:
                 pieces = sum(member.qty or 0 for member in members)
-                label(win,f'Для всей группы · {len(members)} стопок · {pieces} шт.',11,MINT,True).pack(anchor='w',pady=6)
+                label(win,f'Для всей группы · {len(members)} стопок · {pieces} шт.',11,ACCENT,True).pack(anchor='w',pady=6)
                 label(win,'Число в отдельной стопке можно исправить, раскрыв группу.',9,MUTED).pack(anchor='w')
             else:
                 label(win,'Количество на образце' if teaching else 'Количество в этой стопке').pack(anchor='w')
@@ -892,19 +1118,20 @@ class App:
         win.title('Мои предметы')
         win.transient(self.root)
         win.grab_set()
-        label(win,'Мои предметы',16,MINT,True).pack(anchor='w',pady=6)
+        label(win,'Мои предметы',16,ACCENT,True).pack(anchor='w',pady=6)
         search = ttk.Entry(win)
         search.pack(fill='x',pady=6)
         table = ttk.Treeview(win,columns=('name','price','samples'),show='headings',selectmode='browse')
         for key,title,width in [('name','Название',275),('price','Цена, ₽',150),('samples','Образцы',120)]:
             table.heading(key,text=title)
             table.column(key,width=width)
+        table.config(height=7)
         table.pack(fill='both',expand=True)
         def refresh(*_):
             table.delete(*table.get_children())
             priced = catalog.prices()
             for name,cents,n in catalog.db.execute('SELECT items.name,cents,count(image) FROM items LEFT JOIN samples USING(name) GROUP BY items.name ORDER BY items.name'):
-                if search.get().casefold() in name.casefold():
+                if term.get().casefold() in name.casefold():
                     table.insert('','end',values=(name,amount(cents) if name in priced else 'Нет цены',n))
         def selected():
             if table.selection():
@@ -921,8 +1148,11 @@ class App:
                 catalog.remove(name,samples)
                 refresh()
                 self.refresh()
+        term = tk.StringVar()
         refresh()
-        search.bind('<KeyRelease>',refresh)
+        search.configure(textvariable=term)
+        term.trace_add('write', refresh)
+        search.focus_set()
         table.bind('<Double-1>',lambda e:change())
         controls = tk.Frame(win,bg=BG)
         controls.pack(pady=8)

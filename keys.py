@@ -30,10 +30,12 @@ class Shortcuts:
             try:
                 data = json.loads(PATH.read_text('utf8'))
                 for action in ACTIONS:
+                    if not isinstance(data[action],str):
+                        raise ValueError
                     if data[action]:
                         decode(data[action])
                 self.mapping = {k:data[k] for k in ACTIONS}
-            except (KeyError,AttributeError,TypeError,ValueError):
+            except (OSError,KeyError,AttributeError,TypeError,ValueError):
                 pass
         self.request.put(self.mapping)
         if sys.platform == 'win32':

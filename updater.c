@@ -21,6 +21,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, PWSTR args, int show) {
             return 0;
         }
     }
-    MessageBoxW(NULL,L"Поместите Updater.exe рядом с Start.cmd, updater.py и папкой python.",L"Loot Lens",MB_ICONERROR);
+    MessageBoxW(NULL,L"Поместите Updater.exe рядом с Start.cmd, updater.py и папкой python.",L"PoligonLoot",MB_ICONERROR);
     return 1;
 }

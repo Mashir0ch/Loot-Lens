@@ -19,12 +19,12 @@ try:
         try:
             msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
-            ctypes.windll.user32.MessageBoxW(None, 'Программа уже открыта или обновляется.', 'Loot Lens', 48)
+            ctypes.windll.user32.MessageBoxW(None, 'Программа уже открыта или обновляется.', 'PoligonLoot', 48)
             sys.exit()
     from desktop import run
     run()
 except Exception:
     if sys.platform == 'win32':
-        ctypes.windll.user32.MessageBoxW(None, traceback.format_exc(), 'Loot Lens', 16)
+        ctypes.windll.user32.MessageBoxW(None, traceback.format_exc(), 'PoligonLoot', 16)
     else:
         raise

@@ -1,4 +1,6 @@
 from functools import lru_cache
+from contextlib import contextmanager
+from threading import local
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -17,6 +19,7 @@ NAMES = sorted(set(ITEMS.values()))
 COUNT = re.compile(r'(?<![.,0-9])(\d{1,7})\s*[xх×ХX]|[xх×ХX]\s*(\d{1,7})\b')
 
 
+@lru_cache(maxsize=16384)
 def norm(s):
     return re.sub('[^0-9а-яa-z]', '', s.lower().replace('ё', 'е'))
 
@@ -635,7 +638,6 @@ def icon_index():
 
 
 def identify_icon(tile):
-    names, icons, index = icon_index()
     pic = cv.resize(tile,(32,32),interpolation=cv.INTER_AREA)
     if pic[7:25,3:29].std() < 7:
         return '', ()
@@ -644,6 +646,7 @@ def identify_icon(tile):
     bright = query.min(axis=2)>156
     if bright.mean()<.14:
         query[bright] = 33
+    names, icons, index = icon_index()
     vector = icon_vector(query[None])[0]
     rough = np.einsum('ij,j->i',index,vector)
     top = np.argpartition(rough,-48)[-48:]
@@ -1109,13 +1112,40 @@ def restore_header(im, box, boxes):
     return box
 
 
-def scan(image, prices, samples, single=False, grid=None):
-    im = np.asarray(image.convert('RGB'))
+_engines = local()
+
+
+@contextmanager
+def ocr_engines():
+    # Keep both language models on their owning thread, never across workers.
+    if not hasattr(_engines, 'pair'):
+        data = str(ROOT/'tessdata')
+        _engines.pair = (PyTessBaseAPI(path=data,lang='rus+eng'),
+                         PyTessBaseAPI(path=data,lang='eng'))
+    try:
+        yield _engines.pair
+    finally:
+        for engine in _engines.pair:
+            engine.Clear()
+            engine.ClearAdaptiveClassifier()
+
+
+@lru_cache(maxsize=2)
+def name_index(prices):
     catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
     # Limit fuzzy comparisons to strings of comparable length.
     by_length = {}
     for key in catalog:
         by_length.setdefault(len(key), []).append(key)
+    return catalog, by_length
+
+
+def scan(image, prices, samples, single=False, grid=None):
+    im = np.asarray(image if image.mode=='RGB' else image.convert('RGB'))
+    if min(im.shape[:2]) < 14:
+        return []
+    catalog, by_length = name_index(tuple(prices))
+    regions = None
     if single:
         boxes = []
     elif grid:
@@ -1125,17 +1155,18 @@ def scan(image, prices, samples, single=False, grid=None):
     else:
         boxes = grid_boxes(im)
         if boxes is None:
-            boxes = find_saved(im, samples, cards(im))
+            regions = cards(im)
+            boxes = find_saved(im, samples, regions.copy())
     if not boxes:
         boxes = [(0, 0, image.width, image.height)]
     result = []
-    with PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='rus+eng') as api, \
-         PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='eng') as digits:
+    with ocr_engines() as (api,digits):
         digits.SetVariable('tessedit_char_whitelist', '0123456789xX')
         mail = {}
         hints = {}
         if not grid and not single:
-            regions = cards(im)
+            if regions is None:
+                regions = cards(im)
             candidates = [b for b in regions if .82 < b[2]/b[3] < 1.14]
             if candidates and len(candidates) == len(regions):
                 if any(np.count_nonzero(im[y+int(h*.74):y+int(h*.94),x+int(w*.6):x+int(w*.94)].min(2)>150)>12
@@ -1166,6 +1197,7 @@ def scan(image, prices, samples, single=False, grid=None):
             if (not single and not occupied(tile)) or (single and locked_empty(tile)):
                 continue
             candidates = ()
+            checked = None
             name = similar(tile, samples) or aligned_sample(tile, samples)
             if not name and not mail and x+w >= im.shape[1]-2 and .80 < w/h < .95:
                 # The selection may cut off the right edge of a one-slot card.
@@ -1214,7 +1246,9 @@ def scan(image, prices, samples, single=False, grid=None):
                         gift = 'маленькийподарок'
                     elif ((blue>red+14)&(green>red+10)).mean()>.45:
                         gift = 'обычныйподарок'
-                    if gift and gift_quantity(tile,api,digits)==qty:
+                    if gift:
+                        checked = gift_quantity(tile,api,digits)
+                    if gift and checked==qty:
                         name, method, candidates = catalog[gift], 'Цвет и вес подарка', ()
                 if not name:
                     name,candidates = identify_icon(tile)
@@ -1240,7 +1274,7 @@ def scan(image, prices, samples, single=False, grid=None):
                 if ((r>g*1.6)&(r>b*1.45)&(r>55)).mean() < .045:
                     candidates, name, method = (name,), '', 'Проверь подарок'
             if not mail and norm(name) in GIFT_NAMES:
-                checked = gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'}, counter=qty)
+                checked = checked or gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'}, counter=qty)
                 if not checked and qty in (None,4) and norm(name)=='скромныйподарок' and single_gift_counter(tile):
                     qty = 1
                     method += ' · По форме цифры'

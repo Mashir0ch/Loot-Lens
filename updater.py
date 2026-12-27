@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2.22'
+VERSION = '2.23'
 REPO = 'Mashir0ch/Loot-Lens'
 ARCHIVE = 'Loot-Lens-Update.zip'
 FILES = ('recognition.py', 'catalog.py', 'desktop.py', 'keys.py', 'README.txt',
@@ -24,7 +24,7 @@ FILES = ('recognition.py', 'catalog.py', 'desktop.py', 'keys.py', 'README.txt',
 
 def fetch(url, limit):
     request = Request(url, headers={'User-Agent': 'Loot-Lens-Updater/'+VERSION})
-    with urlopen(request, timeout=30) as response:
+    with urlopen(request, timeout=6 if limit <= 8192 else 30) as response:
         data = response.read(limit+1)
         if len(data) > limit or not response.url.startswith('https://'):
             raise ValueError('Некорректный ответ GitHub')
@@ -51,6 +51,7 @@ def install(root, data, digest):
                 (stage/name).write_bytes(archive.read('LootLens/'+name))
         backup = Path(tempfile.mkdtemp(dir=root, prefix='backup-'))
         changed = []
+        keep_backup = False
         try:
             for name in FILES:
                 if (root/name).exists():
@@ -58,17 +59,28 @@ def install(root, data, digest):
             for name in FILES:
                 os.replace(stage/name, root/name)
                 changed.append(name)
-        except Exception:
+        except Exception as error:
+            failed = []
             for name in reversed(changed):
-                if (backup/name).exists():
-                    os.replace(backup/name, root/name)
-                else:
-                    (root/name).unlink()
+                try:
+                    if (backup/name).exists():
+                        os.replace(backup/name, root/name)
+                    else:
+                        (root/name).unlink(missing_ok=True)
+                except OSError:
+                    failed.append(name)
+            if failed:
+                keep_backup = True
+                raise RestoreError('Не удалось восстановить ' + ', '.join(failed) +
+                                   '. Резервные копии в ' + str(backup)) from error
             raise
         finally:
-            # Keep the backup if rollback itself failed.
-            if not changed or not any((backup/f).exists() for f in changed) or len(changed)==len(FILES):
+            if not keep_backup:
                 shutil.rmtree(backup, ignore_errors=True)
+
+
+class RestoreError(RuntimeError):
+    """Do not start a partially restored installation."""
 
 
 def update(progress):
@@ -96,9 +108,14 @@ def main(startup=False):
     import tkinter as tk
     from tkinter import messagebox
     window = tk.Tk()
-    window.title('Loot Lens • Обновление')
+    window.title('PoligonLoot • Обновление')
     window.protocol('WM_DELETE_WINDOW', lambda: None)
-    label = tk.Label(window, text='Проверка версии на GitHub…', width=44, pady=24)
+    window.configure(bg='#101010')
+    tk.Label(window,text='PoligonLoot',font=('Segoe UI',15,'bold'),
+             bg='#101010',fg='#f6f5f3').pack(pady=(18,6))
+    tk.Frame(window,bg='#ff594e',width=48,height=2).pack()
+    label = tk.Label(window,text='Проверка версии на GitHub…',width=44,pady=18,
+                     font=('Segoe UI',10),bg='#101010',fg='#dad8d6')
     label.pack()
     events = Queue()
 
@@ -108,10 +125,12 @@ def main(startup=False):
                 try:
                     msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
                 except OSError:
-                    events.put(('busy', 'Loot Lens уже открыт или обновляется.'))
+                    events.put(('busy', 'PoligonLoot уже открыт или обновляется.'))
                     return
                 result = update(lambda message: events.put(('progress', message)))
             events.put(('ok', result))
+        except RestoreError as error:
+            events.put(('unsafe',str(error)))
         except Exception as error:
             events.put(('error', str(error)))
 
@@ -120,15 +139,15 @@ def main(startup=False):
             status, text = events.get_nowait()
             if status == 'progress':
                 label.config(text=text)
-            elif startup and status != 'busy':
+            elif startup and status in ('ok','error'):
                 if status == 'error':
-                    messagebox.showwarning('Loot Lens', 'Обновление недоступно. Запускаю установленную версию.\n'+text, parent=window)
+                    messagebox.showwarning('PoligonLoot', 'Обновление недоступно. Запускаю установленную версию.\n'+text, parent=window)
                 window.destroy()
                 runpy.run_path(str(ROOT/'launch.py'),run_name='__main__')
                 return
             else:
                 dialog = messagebox.showinfo if status == 'ok' else messagebox.showerror
-                dialog('Loot Lens', text, parent=window)
+                dialog('PoligonLoot', text, parent=window)
                 window.destroy()
                 return
         except Empty:

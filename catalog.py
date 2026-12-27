@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 import sqlite3
 import io
 from pathlib import Path
@@ -24,11 +25,23 @@ def prices():
 
 
 def samples():
+    # Account for edits by this connection and other portable installations.
+    revision = db.execute('PRAGMA data_version').fetchone()[0]
+    return _samples(db.total_changes, revision)
+
+
+@lru_cache(maxsize=1)
+def _samples(changes, revision):
     result = []
     for blob, name in db.execute('SELECT image,name FROM samples'):
-        with Image.open(io.BytesIO(blob)) as image:
-            result.append((name, image.width/image.height, signature(np.asarray(image)), np.asarray(image)))
-    return result
+        try:
+            with Image.open(io.BytesIO(blob)) as image:
+                pixels = np.asarray(image.convert('RGB'))
+                result.append((name, image.width/image.height, signature(pixels), pixels))
+        except (OSError, ValueError, Image.DecompressionBombError):
+            # Leave a damaged sample untouched. Other items can still be priced.
+            continue
+    return tuple(result)
 
 
 def save(name, cents, image=None, previous=None):

@@ -40,7 +40,7 @@ def main():
         code = run(["tools/ocr_case.py", str(ROOT / "tests/ocr-case.json")], env)
         if code or args.check == "ocr":
             return code
-        return run(["-m", "unittest", "-q", "test_updater"], env)
+        return run(["-m", "unittest", "-q", "test_updater", "test_app"], env)
 
 if __name__ == "__main__":
     sys.exit(main())
