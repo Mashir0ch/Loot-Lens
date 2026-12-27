@@ -1,0 +1,77 @@
+name: PoligonLoot 2.27
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-227.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare and test Windows build
+        shell: bash
+        run: |
+          set -eu
+          git fetch --depth=1 --filter=blob:none origin downloads
+          git worktree add --detach --no-checkout ../dist FETCH_HEAD
+          git -C ../dist sparse-checkout set v2.26 v2.27
+          git -C ../dist checkout
+          cd ../dist
+          test "$(cat latest.txt)" = v2.26
+          (cd v2.26 && sha256sum -c SHA256SUMS.txt)
+          unzip -q v2.26/Loot-Lens.zip
+          cd -
+          python - <<'PY'
+          from pathlib import Path
+          for name in ['desktop.py','updater.py','Start.cmd','README.txt']:
+              p = Path(name)
+              s = p.read_bytes()
+              assert b'2.26' in s
+              p.write_bytes(s.replace(b'2.26',b'2.27').replace(b'1.0\xe2\x80\x932.25',b'1.0\xe2\x80\x932.26'))
+          PY
+          ../dist/LootLens/python/python.exe tools/dev_check.py all
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile, hashlib, runpy, updater
+          base = Path('../dist')
+          out = base/'v2.27'
+          out.mkdir()
+          sums = []
+          for name in ('Loot-Lens.zip','Loot-Lens-Update.zip'):
+              with zipfile.ZipFile(base/'v2.26'/name) as old, zipfile.ZipFile(out/name,'w',zipfile.ZIP_DEFLATED) as z:
+                  for key in old.namelist():
+                      file = key.removeprefix('LootLens/')
+                      z.writestr(key,Path(file).read_bytes() if file in updater.FILES else old.read(key))
+              with zipfile.ZipFile(out/name) as z:
+                  assert z.testzip() is None
+                  for file in updater.FILES:
+                      assert z.read('LootLens/'+file)==Path(file).read_bytes()
+              digest = hashlib.sha256((out/name).read_bytes()).hexdigest()
+              sums.append(digest+'  '+name)
+          (out/'SHA256SUMS.txt').write_text('\n'.join(sums)+'\n')
+          root = base/'LootLens'
+          old = runpy.run_path(str(root/'updater.py'))
+          old['install'](root,(out/name).read_bytes(),digest)
+          assert runpy.run_path(str(root/'updater.py'))['VERSION']=='2.27'
+          (base/'latest.txt').write_text('v2.27\n')
+          PY
+      - name: Publish verified archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          for folder in . ../dist; do
+            git -C "$folder" config user.name github-actions
+            git -C "$folder" config user.email github-actions[bot]@users.noreply.github.com
+          done
+          git add Start.cmd desktop.py updater.py README.txt
+          git commit -m 'PoligonLoot 2.27'
+          git push origin HEAD:main
+          git -C ../dist add latest.txt v2.27
+          git -C ../dist commit -m 'PoligonLoot 2.27 archives'
+          git -C ../dist push origin HEAD:downloads
+          gh release create v2.27 ../dist/v2.27/* --target "$(git rev-parse HEAD)" --title 'PoligonLoot 2.27' --notes 'Компактная таблица, автоматическая высота окна и исправления распознавания подарков. Для первой установки скачайте Loot-Lens.zip.' --latest
