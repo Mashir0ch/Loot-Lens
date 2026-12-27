@@ -1237,17 +1237,23 @@ def scan(image, prices, samples, single=False, grid=None):
                     method = 'Название'
                 if not name and not mail and h >= 90:
                     name = retry_card_title(tile, api, catalog)
-                if not mail and not name and qty and 1.8 < w/h < 2.1:
+                if not mail and not name and qty and (1.75 < w/h < 2.15 or .85 < w/h < 1.1):
                     # A colour match alone is insufficient to assign a saved price.
                     centre = tile[h//4:3*h//4,w//4:3*w//4].astype(float)
                     red,green,blue = centre.transpose(2,0,1)
                     gift = None
-                    if ((red>green+10)&(green>blue+8)).mean()>.48:
+                    if w < 1.1*h:
+                        # Pale folded paper above the darker tan body of a bag.
+                        paper = (red>145)&(green>115)&(red>blue+15)
+                        tan = (red>green+6)&(green>blue+6)&(red>85)
+                        if paper[:h//5].mean()>.15 and tan.mean()>.35:
+                            gift = 'скромныйподарок'
+                    elif ((red>green+10)&(green>blue+8)).mean()>.40:
                         gift = 'маленькийподарок'
-                    elif ((blue>red+14)&(green>red+10)).mean()>.45:
+                    elif ((blue>red+12)&(green>red+9)).mean()>.35:
                         gift = 'обычныйподарок'
                     if gift:
-                        checked = gift_quantity(tile,api,digits)
+                        checked = gift_quantity(tile,api,digits,counter=qty)
                     if gift and checked==qty:
                         name, method, candidates = catalog[gift], 'Цвет и вес подарка', ()
                 if not name:
