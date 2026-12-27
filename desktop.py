@@ -359,7 +359,7 @@ class App:
         style = ttk.Style()
         style.theme_use('clam')
         style.configure('Treeview',background=PANEL,fieldbackground=PANEL,foreground=INK,
-                        rowheight=46,font=(FONT,10),borderwidth=0,lightcolor=PANEL,
+                        rowheight=42,font=(FONT,10),borderwidth=0,lightcolor=PANEL,
                         darkcolor=PANEL,bordercolor=PANEL)
         style.map('Treeview',background=[('selected',ACTIVE)],foreground=[('selected',INK)])
         style.configure('Treeview.Heading',background=WELL,foreground=MUTED,
@@ -403,7 +403,7 @@ class App:
         label(header,'STALZONE',9,MUTED).pack(side='right',padx=22)
         tk.Frame(root,height=1,bg=LINE).pack(fill='x')
         top = tk.Frame(root,bg=BG)
-        top.pack(fill='x',padx=18,pady=16)
+        top.pack(fill='x',padx=18,pady=10)
         self.capture_button = button(top,'Выделить область',self.capture,True)
         decorate(self.capture_button,'scan','#141414')
         self.capture_button.pack(side='left')
@@ -414,13 +414,13 @@ class App:
         self.stats.pack(side='right')
         self.update_keys()
         top.update_idletasks()
-        minimum = min(root.winfo_screenwidth()-20,max(780,top.winfo_reqwidth()+310))
+        minimum = min(root.winfo_screenwidth()-20,max(780,top.winfo_reqwidth()+190))
         root.minsize(minimum,505)
-        root.geometry(f'{max(minimum,min(1120,root.winfo_screenwidth()-20))}x{min(620,root.winfo_screenheight()-90)}')
+        root.geometry(f'{max(minimum,min(890,root.winfo_screenwidth()-20))}x{min(600,root.winfo_screenheight()-90)}')
         summary = tk.Frame(root,bg=BG)
         summary.pack(side='bottom',fill='x',padx=18,pady=(0,16))
         footer = tk.Frame(root,bg=BG)
-        footer.pack(side='bottom',fill='x',padx=18,pady=9)
+        footer.pack(side='bottom',fill='x',padx=18,pady=6)
         footer.columnconfigure(0,weight=1)
         self.review = None
         self.feedback = tk.Frame(footer,bg=BG)
@@ -458,7 +458,7 @@ class App:
         self.frame = tk.Frame(root,bg=PANEL,highlightbackground=LINE,highlightthickness=1)
         corners(self.frame,15,BG,LINE)
         self.frame.pack(fill='both',expand=True,padx=18)
-        self.frame.config(padx=10,pady=10)
+        self.frame.config(padx=10,pady=6)
         self.empty = tk.Frame(self.frame,bg=PANEL)
         self.crate = symbol('crate',76)
         tk.Label(self.empty,image=self.crate,bg=PANEL).pack(pady=(0,8))
@@ -477,8 +477,6 @@ class App:
         self.table.tag_configure('review',foreground=WARN)
         self.table.tag_configure('alternate',background='#1e1e1e')
         self.table.tag_configure('child',background=BG,foreground=MUTED)
-        for event in ('<<TreeviewOpen>>','<<TreeviewClose>>'):
-            self.table.bind(event,lambda e:self.root.after_idle(self.fit_results))
         self.table.bind('<Double-1>', self.double)
         self.table.bind('<Return>',lambda e:self.edit())
         self.table.bind('<Delete>',lambda e:self.discard())
@@ -602,7 +600,7 @@ class App:
         self.capture_button.config(text=text)
         if hasattr(self,'table'):
             self.root.update_idletasks()
-            self.root.minsize(min(self.root.winfo_screenwidth()-20,max(780,self.capture_button.winfo_reqwidth()+470)),505)
+            self.root.minsize(min(self.root.winfo_screenwidth()-20,max(780,self.capture_button.winfo_reqwidth()+410)),505)
         if missing:
             messagebox.showinfo('Горячие клавиши','Занято или недоступно — '+', '.join(missing)+
                                 '. Выбери другое сочетание в «Клавиши».')
@@ -730,7 +728,7 @@ class App:
                 counted += 1
             pieces += stack.qty or 0
             thumb = stack.image.copy()
-            thumb.thumbnail((58,38))
+            thumb.thumbnail((54,34))
             self.photos.append(ImageTk.PhotoImage(thumb))
 
         def insert(parent, indices, ident):
@@ -876,20 +874,6 @@ class App:
             except Exception as exc:
                 messagebox.showerror('Открытие',str(exc))
 
-    def fit_results(self):
-        if self.reading or self.root.state() != 'normal':
-            return
-        rows = self.table.get_children()
-        count = len(rows) + sum(len(self.table.get_children(key)) for key in rows
-                                if self.table.item(key,'open'))
-        self.table.configure(height=max(1,count))
-        self.root.update_idletasks()
-        height = self.root.winfo_reqheight() if count else 560
-        limit = self.root.winfo_screenheight()-90
-        height = min(limit,max(505,height))
-        width = min(self.root.winfo_width(),self.root.winfo_screenwidth()-20)
-        self.root.geometry(f'{width}x{height}')
-
     def ask_feedback(self):
         rows = []
         for parent in self.table.get_children():
@@ -988,7 +972,6 @@ class App:
                     self.stacks.extend(values)
                     self.refresh()
                     self.ask_feedback()
-                    self.root.after_idle(self.fit_results)
                     if bounds:
                         ident = str(len(self.stacks)-1)
                         self.table.see(ident)
@@ -1015,7 +998,6 @@ class App:
             else:
                 self.stacks.pop(int(ident))
             self.refresh()
-            self.root.after_idle(self.fit_results)
 
     def edit(self):
         if self.table.selection() and not self.reading:
