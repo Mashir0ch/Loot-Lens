@@ -1,4 +1,4 @@
-name: PoligonLoot 2.27
+name: PoligonLoot 2.28
 on:
   push:
     branches: [main]
@@ -17,32 +17,52 @@ jobs:
           set -eu
           git fetch --depth=1 --filter=blob:none origin downloads
           git worktree add --detach --no-checkout ../dist FETCH_HEAD
-          git -C ../dist sparse-checkout set v2.26 v2.27
+          git -C ../dist sparse-checkout set v2.27 v2.28
           git -C ../dist checkout
           cd ../dist
-          test "$(cat latest.txt)" = v2.26
-          (cd v2.26 && sha256sum -c SHA256SUMS.txt)
-          python -m zipfile -e v2.26/Loot-Lens.zip .
+          test "$(cat latest.txt)" = v2.27
+          (cd v2.27 && sha256sum -c SHA256SUMS.txt)
+          python -m zipfile -e v2.27/Loot-Lens.zip .
           cd -
           python - <<'PY'
           from pathlib import Path
           for name in ['desktop.py','updater.py','Start.cmd','README.txt']:
               p = Path(name)
               s = p.read_bytes()
-              assert b'2.26' in s
-              p.write_bytes(s.replace(b'2.26',b'2.27').replace(b'1.0\xe2\x80\x932.25',b'1.0\xe2\x80\x932.26'))
+              assert b'2.27' in s
+              p.write_bytes(s.replace(b'2.27',b'2.28').replace(b'1.0\xe2\x80\x932.26',b'1.0\xe2\x80\x932.27'))
           PY
           export PYTHONUTF8=1
           ../dist/LootLens/python/python.exe tools/dev_check.py all
+          export LOCALAPPDATA="$RUNNER_TEMP"
+          ../dist/LootLens/python/python.exe - <<'PY'
+          import tkinter as tk
+          from desktop import App
+          from types import SimpleNamespace
+          from PIL import Image
+          root = tk.Tk()
+          app = App(root)
+          root.update()
+          initial = root.winfo_geometry()
+          app.image = Image.new("RGB",(80,60))
+          app.stacks = [SimpleNamespace(name=str(i),qty=1,source="test",image=app.image,candidates=()) for i in range(5)]
+          app.refresh()
+          app.ask_feedback()
+          root.update()
+          print(initial,root.winfo_geometry(),app.table.bbox('4'))
+          assert initial == root.winfo_geometry()
+          assert app.table.bbox('4') and app.table.bbox('4')[1]+42 <= app.table.winfo_height()
+          app.close()
+          PY
           python - <<'PY'
           from pathlib import Path
           import zipfile, hashlib, runpy, updater
           base = Path('../dist')
-          out = base/'v2.27'
+          out = base/'v2.28'
           out.mkdir()
           sums = []
           for name in ('Loot-Lens.zip','Loot-Lens-Update.zip'):
-              with zipfile.ZipFile(base/'v2.26'/name) as old, zipfile.ZipFile(out/name,'w',zipfile.ZIP_DEFLATED) as z:
+              with zipfile.ZipFile(base/'v2.27'/name) as old, zipfile.ZipFile(out/name,'w',zipfile.ZIP_DEFLATED) as z:
                   for key in old.namelist():
                       file = key.removeprefix('LootLens/')
                       z.writestr(key,Path(file).read_bytes() if file in updater.FILES else old.read(key))
@@ -56,8 +76,8 @@ jobs:
           root = base/'LootLens'
           old = runpy.run_path(str(root/'updater.py'))
           old['install'](root,(out/name).read_bytes(),digest)
-          assert runpy.run_path(str(root/'updater.py'))['VERSION']=='2.27'
-          (base/'latest.txt').write_text('v2.27\n')
+          assert runpy.run_path(str(root/'updater.py'))['VERSION']=='2.28'
+          (base/'latest.txt').write_text('v2.28\n')
           PY
       - name: Publish verified archives
         shell: bash
@@ -70,9 +90,9 @@ jobs:
             git -C "$folder" config user.email github-actions[bot]@users.noreply.github.com
           done
           git add Start.cmd desktop.py updater.py README.txt
-          git commit -m 'PoligonLoot 2.27'
+          git commit -m 'PoligonLoot 2.28'
           git push origin HEAD:main
-          git -C ../dist add latest.txt v2.27
-          git -C ../dist commit -m 'PoligonLoot 2.27 archives'
+          git -C ../dist add latest.txt v2.28
+          git -C ../dist commit -m 'PoligonLoot 2.28 archives'
           git -C ../dist push origin HEAD:downloads
-          gh release create v2.27 ../dist/v2.27/* --target "$(git rev-parse HEAD)" --title 'PoligonLoot 2.27' --notes 'Компактная таблица, автоматическая высота окна и исправления распознавания подарков. Для первой установки скачайте Loot-Lens.zip.' --latest
+          gh release create v2.28 ../dist/v2.28/* --target "$(git rev-parse HEAD)" --title 'PoligonLoot 2.28' --notes 'Компактное окно 890 × 600 сохраняет выбранный размер после сканирования. Для первой установки скачайте Loot-Lens.zip.' --latest
