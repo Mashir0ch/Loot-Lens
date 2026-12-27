@@ -300,7 +300,7 @@ def save_feedback(original, rows, totals):
     stamp = datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f')
     report = Image.new('RGB',(1120,240+max(1,len(rows))*68),BG)
     draw = ImageDraw.Draw(report)
-    draw.text((22,15),'PoligonLoot 2.23   /   '+stamp,font=font,fill=ACCENT)
+    draw.text((22,15),'PoligonLoot 2.24   /   '+stamp,font=font,fill=ACCENT)
     headings = ('Предмет','Штук','Цена, ₽','Сумма, ₽')
     def line(y, values, child=False):
         for i,(x,text) in enumerate(zip((110,620,840,1096),values)):
@@ -353,7 +353,7 @@ class App:
         self.selecting = False
         self.version = 0
         self.reading = False
-        root.title('PoligonLoot 2.23')
+        root.title('PoligonLoot 2.24')
         root.configure(bg=BG)
         root.option_add('*Font', (FONT,10))
         style = ttk.Style()
@@ -416,7 +416,7 @@ class App:
         top.update_idletasks()
         minimum = min(root.winfo_screenwidth()-20,max(780,top.winfo_reqwidth()+310))
         root.minsize(minimum,505)
-        root.geometry(f'{max(minimum,min(982,root.winfo_screenwidth()-20))}x{min(685,root.winfo_screenheight()-70)}')
+        root.geometry(f'{max(minimum,min(1120,root.winfo_screenwidth()-20))}x{min(860,root.winfo_screenheight()-70)}')
         summary = tk.Frame(root,bg=BG)
         summary.pack(side='bottom',fill='x',padx=18,pady=(0,16))
         footer = tk.Frame(root,bg=BG)
