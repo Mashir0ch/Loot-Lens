@@ -7,7 +7,12 @@ async function github(token, path, method='GET', payload) {
     headers:{Authorization:'Bearer '+token,'User-Agent':'PoligonLoot','Content-Type':'application/json'},
     body: payload && JSON.stringify(payload)
   })
-  if (!response.ok) throw Error('GitHub rejected request')
+  if (!response.ok) {
+    const error = new Error('GitHub rejected request')
+    error.githubStatus = response.status
+    error.stage = path === '' ? 'repository' : path === '/issues' ? 'issue' : 'image'
+    throw error
+  }
   return response.json()
 }
 
@@ -50,6 +55,11 @@ export default {
         title:'PoligonLoot '+data.version+' · '+date,body:lines.join('\n\n')
       })
       return Response.json({number:issue.number})
-    } catch { return fail(502) }
+    } catch (error) {
+      return Response.json({
+        stage:error.stage || 'request',
+        githubStatus:error.githubStatus || null
+      },{status:502})
+    }
   }
 }
