@@ -287,6 +287,45 @@ def rectangle(root, image, x, y, callback, full=True):
 REPORT_URL = "https://poligonloot-reports.poligonsz.workers.dev/report"
 
 
+def report_png(image):
+    import base64, io
+    clean = image.convert('RGB')
+    clean.info.clear()
+    clean.thumbnail((8192,8192))
+    while True:
+        stream = io.BytesIO()
+        clean.save(stream,'PNG')
+        size = stream.tell()
+        if size <= 1500000:
+            return base64.b64encode(stream.getvalue()).decode('ascii')
+        if clean.mode=='RGB':
+            # Reduce colours before sacrificing detail in small counters.
+            clean = clean.quantize(256,method=Image.Quantize.FASTOCTREE)
+        else:
+            factor = min(.9,(1400000/size)**.5)
+            clean = clean.resize(tuple(max(1,int(n*factor)) for n in clean.size))
+
+
+def report_error(exc):
+    import ssl, socket
+    from urllib.error import HTTPError, URLError
+    if isinstance(exc,HTTPError):
+        return {429:'Лимит отправок. Подожди минуту.',
+                413:'Сервер отклонил размер снимка.',
+                502:'Сбой при записи отчёта в GitHub.',
+                503:'Сервис отчётов временно недоступен.'}.get(exc.code,f'Сервер вернул HTTP {exc.code}.')
+    reason = exc.reason if isinstance(exc,URLError) else exc
+    if isinstance(reason,TimeoutError):
+        return 'Сервер не ответил вовремя. Отчёт мог дойти.'
+    if isinstance(reason,ssl.SSLError):
+        return 'Ошибка защищённого соединения (TLS).'
+    if isinstance(reason,socket.gaierror):
+        return 'Не найден адрес сервера (DNS).'
+    if isinstance(exc,(URLError,ConnectionError)):
+        return 'Нет соединения с сервером отчётов.'
+    return f'Отправка не подтверждена ({type(exc).__name__}).'
+
+
 def save_feedback(original, rows, totals, remote=False):
     from datetime import datetime
     from pathlib import Path
@@ -334,24 +373,15 @@ def save_feedback(original, rows, totals, remote=False):
         draw.text((1096,report.height-128+38*i),title+'    '+amount(cents)+' ₽',
                   font=font,fill=INK if discount else ACCENT,anchor='rt')
     if remote:
-        import io, json, base64
+        import json
         from urllib.request import Request, urlopen
         from updater import VERSION
 
-        def encode(image):
-            stream = io.BytesIO()
-            clean = image.convert('RGB')
-            clean.info.clear()
-            clean.save(stream,'PNG')
-            if stream.tell() > 1500000 or max(clean.size)>8192:
-                raise ValueError('Слишком большой снимок')
-            return base64.b64encode(stream.getvalue()).decode('ascii')
-
-        data = dict(version=VERSION,selection=encode(original),result=encode(report))
-        request = Request(REPORT_URL,json.dumps(data).encode(),{'Content-Type':'application/json'})
-        with urlopen(request,timeout=25) as response:
+        data = dict(version=VERSION,selection=report_png(original),result=report_png(report))
+        request = Request(REPORT_URL,json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'PoligonLoot/'+VERSION})
+        with urlopen(request,timeout=45) as response:
             number = json.loads(response.read(1024))['number']
-            if not isinstance(number,int) or number < 1:
+            if type(number) is not int or number < 1:
                 raise ValueError
             return number
     with tempfile.TemporaryDirectory(dir=folder) as temp:
@@ -943,11 +973,13 @@ class App:
                 self.question.config(text='Отправляю…')
                 self.review = None
                 def upload():
+                    error = ''
                     try:
                         result = save_feedback(*review,remote=True)
-                    except Exception:
+                    except Exception as exc:
                         result = None
-                    self.events.put(('report',(review,result)))
+                        error = report_error(exc)
+                    self.events.put(('report',(review,result,error)))
                 self.executor.submit(upload)
                 return
         if positive:
@@ -1009,9 +1041,9 @@ class App:
                         else:
                             self.capture(kind == 'teach')
                 elif kind == 'report':
-                    review,number = data
+                    review,number,error = data
                     if not number:
-                        if messagebox.askyesno('Отчёт','Отправка не подтверждена. Сохранить в «Скрины»?'):
+                        if messagebox.askyesno('Отчёт',error+'\nСохранить в «Скрины»?'):
                             try:
                                 save_feedback(*review)
                             except Exception as exc:

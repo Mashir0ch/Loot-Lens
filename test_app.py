@@ -43,3 +43,15 @@ class DesktopTest(unittest.TestCase):
         catalog.remove('Подарок',only_samples=True)
         self.assertFalse(catalog.samples())
         self.assertEqual(catalog.prices()['Подарок'],123)
+
+    def test_report_size_and_errors(self):
+        import base64, io
+        from urllib.error import HTTPError, URLError
+        original = Image.effect_noise((1800,1200),80).convert('RGB')
+        data = base64.b64decode(self.app.report_png(original))
+        self.assertLessEqual(len(data),1500000)
+        with Image.open(io.BytesIO(data)) as decoded:
+            decoded.verify()
+        self.assertEqual(original.size,(1800,1200))
+        self.assertIn('Лимит',self.app.report_error(HTTPError('',429,'',{},None)))
+        self.assertIn('вовремя',self.app.report_error(URLError(TimeoutError())))
