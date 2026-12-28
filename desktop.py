@@ -284,7 +284,7 @@ def rectangle(root, image, x, y, callback, full=True):
     win.focus_force()
 
 
-REPORT_URL = ""
+REPORT_URL = "https://poligonloot-reports.poligonsz.workers.dev/report"
 
 
 def save_feedback(original, rows, totals, remote=False):
