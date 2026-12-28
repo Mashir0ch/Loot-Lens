@@ -2,18 +2,23 @@ const repo = 'Mashir0ch/PoligonLoot-Reports'
 const fail = status => new Response(null,{status})
 
 async function github(token, path, method='GET', payload) {
-  const response = await fetch('https://api.github.com/repos/'+repo+path, {
-    method, redirect:'error',
-    headers:{Authorization:'Bearer '+token,'User-Agent':'PoligonLoot','Content-Type':'application/json'},
-    body: payload && JSON.stringify(payload)
-  })
-  if (!response.ok) {
-    const error = new Error('GitHub rejected request')
-    error.githubStatus = response.status
-    error.stage = path === '' ? 'repository' : path === '/issues' ? 'issue' : 'image'
+  const stage = path === '' ? 'repository' : path === '/issues' ? 'issue' : 'image'
+  try {
+    const response = await fetch('https://api.github.com/repos/'+repo+path, {
+      method, redirect:'manual',
+      headers:{Authorization:'Bearer '+token,'User-Agent':'PoligonLoot','Content-Type':'application/json'},
+      body: payload && JSON.stringify(payload)
+    })
+    if (!response.ok) {
+      const error = new Error('GitHub rejected request')
+      error.githubStatus = response.status
+      throw error
+    }
+    return await response.json()
+  } catch (error) {
+    error.stage = stage
     throw error
   }
-  return response.json()
 }
 
 function validImage(data) {
@@ -38,7 +43,8 @@ export default {
          !validImage(data.selection) || !validImage(data.result)) return fail(400)
     } catch { return fail(400) }
     try {
-      const token = env.GITHUB_TOKEN
+      const token = env.GITHUB_TOKEN.trim()
+      if (!/^[A-Za-z0-9_]+$/.test(token)) return Response.json({stage:'token',githubStatus:null},{status:503})
       const info = await github(token,'')
       if(info.private!==true || info.full_name!==repo) return fail(403)
       const id = crypto.randomUUID()
