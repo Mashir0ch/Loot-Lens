@@ -284,7 +284,10 @@ def rectangle(root, image, x, y, callback, full=True):
     win.focus_force()
 
 
-def save_feedback(original, rows, totals):
+REPORT_URL = ""
+
+
+def save_feedback(original, rows, totals, remote=False):
     from datetime import datetime
     from pathlib import Path
     from PIL import ImageDraw, ImageFont
@@ -292,7 +295,8 @@ def save_feedback(original, rows, totals):
     import os
 
     folder = Path(__file__).resolve().parent/'Скрины'
-    folder.mkdir(exist_ok=True)
+    if not remote:
+        folder.mkdir(exist_ok=True)
     font_path = (str(Path(os.environ.get('WINDIR', 'C:/Windows'))/'Fonts/segoeui.ttf')
                  if sys.platform == 'win32' else 'DejaVuSans.ttf')
     font = ImageFont.truetype(font_path,18)
@@ -329,6 +333,27 @@ def save_feedback(original, rows, totals):
         title = f'−{discount}%' if discount else 'Итого'
         draw.text((1096,report.height-128+38*i),title+'    '+amount(cents)+' ₽',
                   font=font,fill=INK if discount else ACCENT,anchor='rt')
+    if remote:
+        import io, json, base64
+        from urllib.request import Request, urlopen
+        from updater import VERSION
+
+        def encode(image):
+            stream = io.BytesIO()
+            clean = image.convert('RGB')
+            clean.info.clear()
+            clean.save(stream,'PNG')
+            if stream.tell() > 1500000 or max(clean.size)>8192:
+                raise ValueError('Слишком большой снимок')
+            return base64.b64encode(stream.getvalue()).decode('ascii')
+
+        data = dict(version=VERSION,selection=encode(original),result=encode(report))
+        request = Request(REPORT_URL,json.dumps(data).encode(),{'Content-Type':'application/json'})
+        with urlopen(request,timeout=25) as response:
+            number = json.loads(response.read(1024))['number']
+            if not isinstance(number,int) or number < 1:
+                raise ValueError
+            return number
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         path = Path(temp)
         original.save(path/'1-Выделение.png')
@@ -491,6 +516,9 @@ class App:
 
     def more_menu(self):
         menu = tk.Menu(self.root,tearoff=False,bg=PANEL,fg=INK,activebackground=ACTIVE,activeforeground=INK)
+        consent = catalog.DIRECTORY/'share-reports.flag'
+        if REPORT_URL and consent.exists():
+            menu.add_command(label='Отключить отправку отчётов',command=lambda:consent.unlink(missing_ok=True))
         menu.add_command(label='Запомнить предмет',command=lambda:self.capture(True),
                          accelerator=self.keys.mapping['teach'])
         if self.image is not None and not self.reading:
@@ -890,6 +918,38 @@ class App:
     def rate(self, positive):
         if self.review is None:
             return
+        if not positive and REPORT_URL:
+            consent = catalog.DIRECTORY/'share-reports.flag'
+            if not consent.exists():
+                choice = messagebox.askyesnocancel('Отчёты об ошибках',
+                    'Отправлять при нажатии ✗ выделенную область и таблицу с ценами '
+                    'через Cloudflare в закрытый GitHub разработчика Mashir0ch? '
+                    'На снимке могут быть ники. Будут указаны версия и время.\n\n'
+                    'Да — отправлять этот и следующие отчёты. Нет — сохранить этот локально. '
+                    'Отмена — пропустить. Отключить можно в меню «Ещё».',parent=self.root)
+                if choice is None:
+                    return
+                if choice:
+                    try:
+                        consent.touch()
+                    except OSError:
+                        pass
+            else:
+                choice = True
+            if choice:
+                review = self.review
+                self.yes.pack_forget()
+                self.no.pack_forget()
+                self.question.config(text='Отправляю…')
+                self.review = None
+                def upload():
+                    try:
+                        result = save_feedback(*review,remote=True)
+                    except Exception:
+                        result = None
+                    self.events.put(('report',(review,result)))
+                self.executor.submit(upload)
+                return
         if positive:
             self.feedback.grid_remove()
         else:
@@ -948,6 +1008,16 @@ class App:
                             self.repeat()
                         else:
                             self.capture(kind == 'teach')
+                elif kind == 'report':
+                    review,number = data
+                    if not number:
+                        if messagebox.askyesno('Отчёт','Отправка не подтверждена. Сохранить в «Скрины»?'):
+                            try:
+                                save_feedback(*review)
+                            except Exception as exc:
+                                messagebox.showerror('Отчёт',str(exc))
+                    if review[0] is self.image and self.question['text']=='Отправляю…':
+                        self.question.config(text=f'Отчёт #{number}' if number else 'Нет подтверждения')
                 elif kind == 'keys':
                     self.update_keys(data)
                 elif data[0] == self.version:
