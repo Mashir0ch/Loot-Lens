@@ -45,6 +45,32 @@ class CounterTest(unittest.TestCase):
                         pic = np.asarray(tile.resize(tuple(round(x*scale) for x in tile.size)))
                         self.assertEqual(inventory_quantity(pic,engine,len(pic),True),expected)
 
+    def test_outline_counter_at_multiple_scales(self):
+        from PIL import ImageDraw
+        from recognition import outline_count
+        # Independently drawn narrow digits. Losing the first 4 changes
+        # a stack of 405 into 5, even though OCR can be confident in the 5.
+        image = Image.new("RGB",(74,76),"#222121")
+        pen = ImageDraw.Draw(image)
+        pen.line((43,16,43,6,37,13,44,13),fill="#eeeeee")
+        pen.line((46,7,47,6,52,6,53,7,53,15,52,16,47,16,46,15,46,7),fill="#eeeeee")
+        pen.line((62,6,55,6,55,11,61,11,62,12,62,15,61,16,56,16,55,15),fill="#eeeeee")
+        self.assertIsNone(outline_count(np.asarray(image),76))
+        pen.line((64,9,71,16),fill="white")
+        pen.line((71,9,64,16),fill="white")
+        for scale in (.75,1,1.25,1.5,2):
+            with self.subTest(scale=scale):
+                pic = np.asarray(image.resize(tuple(round(x*scale) for x in image.size)))
+                self.assertEqual(outline_count(pic,len(pic))[0],405)
+
+    def test_ambiguous_outline_cannot_replace_confident_ocr(self):
+        from recognition import inventory_quantity
+        from unittest.mock import patch
+        tile = np.zeros((76,74,3),np.uint8)
+        with patch('recognition.outline_count',return_value=(18,.8)), \
+                patch('recognition.count',return_value=16):
+            self.assertEqual(inventory_quantity(tile,None,76,False),(16,False))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -96,6 +96,35 @@ class InventoryGridTest(unittest.TestCase):
                     tile[pad:-pad,pad:-pad] = cv.resize(icon,(size-2*pad,size-2*pad))
                     self.assertEqual(identify_icon(tile,mail=True)[0],name)
 
+    def test_off_center_icons_and_conflicts(self):
+        from PIL import Image
+        from recognition import icon_index, identify_icon
+        from unittest.mock import patch
+        names,icons,_ = icon_index()
+        for name in ('Латунь','Охотничья пуля 12 калибра'):
+            for size in (43,50,62):
+                with self.subTest(name=name,size=size):
+                    tile = Image.new('RGB',(74,76),(33,33,33))
+                    art = Image.fromarray(icons[names.index(name)]).resize((size,size))
+                    tile.paste(art,((74-size)//2+3,(76-size)//2-2))
+                    self.assertEqual(identify_icon(np.asarray(tile),mail=size<55)[0],name)
+        with patch('recognition.icon_scores',return_value={'A':.98}), \
+                patch('recognition.registered_icons',return_value={'B':.99}):
+            name,choices = identify_icon(np.asarray(tile))
+            self.assertFalse(name)
+            self.assertEqual(set(choices),{'A','B'})
+
+    def test_shifted_sample_and_ambiguous_labels(self):
+        from recognition import similar, signature, cv
+        source = np.full((76,74,3),33,np.uint8)
+        cv.circle(source,(32,37),14,(165,83,24),-1)
+        cv.rectangle(source,(21,31),(49,39),(23,121,165),-1)
+        shifted = cv.warpAffine(source,np.float32([[1,0,4],[0,1,-3]]),(74,76))
+        samples = [('A',74/76,signature(source),source)]
+        self.assertEqual(similar(shifted,samples),'A')
+        samples.append(('B',74/76,signature(source),source))
+        self.assertIsNone(similar(shifted,samples))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -480,20 +480,48 @@ def aligned_sample(tile, samples):
 
 
 def similar(tile, samples):
+    if not samples:
+        return None
     current = signature(tile)
-    if current.std() < 5:
+    if current.std()<5:
         return None
-    h, w = tile.shape[:2]
+    h,w = tile.shape[:2]
+    candidates = []
+    for name,aspect,saved,_ in samples:
+        if abs(w/h/aspect-1)<=.14:
+            error = np.mean(np.abs(current-saved))
+            if error<36:
+                candidates.append((error,name,saved))
+    if not candidates:
+        return None
+    # Compare like-sized central artwork after translation and zoom. This
+    # prevents two mostly dark thumbnails winning solely on background colour.
     by_name = {}
-    for name, aspect, saved, _ in samples:
-        if abs(w/h/aspect-1) > .14:
-            continue
-        error = np.mean(np.abs(current-saved))
-        by_name[name] = min(error, by_name.get(name, 255))
-    ranked = sorted(by_name, key=by_name.get)
-    if not ranked or by_name[ranked[0]] > 12:
+    shortlist = sorted(candidates,key=lambda row:row[0])[:16]
+    for scale in (1,.92,1.08):
+        matrix = cv.getRotationMatrix2D((18.5,12.5),0,scale)
+        pic = current if scale==1 else cv.warpAffine(current,matrix,(38,26))
+        core = pic[4:-4,5:-5]
+        textured = core.std(axis=(0,1)).max()>4
+        for error,name,saved in shortlist:
+            if error<2 or not textured:
+                # A spatially constant template has no meaningful correlation.
+                score = 1-error/150
+            else:
+                corr = cv.matchTemplate(saved,core,cv.TM_CCOEFF_NORMED)
+                _,score,_,(x,y) = cv.minMaxLoc(corr)
+                if score<.9:
+                    continue
+                other = saved[y:y+18,x:x+28]
+                delta = cv.norm(other,core,cv.NORM_L1)/core.size
+                if delta>11:
+                    continue
+                score -= delta*.004
+            by_name[name] = max(score,by_name.get(name,0))
+    ranked = sorted(by_name,key=by_name.get,reverse=True)
+    if not ranked or by_name[ranked[0]]<.934:
         return None
-    if len(ranked) > 1 and by_name[ranked[1]]-by_name[ranked[0]] < 2:
+    if len(ranked)>1 and by_name[ranked[0]]-by_name[ranked[1]]<.025:
         return None
     return ranked[0]
 
@@ -683,12 +711,101 @@ def has_durability(tile, digits, unit):
     return False
 
 
+@lru_cache(maxsize=1)
+def inventory_templates():
+    # The UI font has a short trailing x. Render thin outlines at the
+    # common integer raster sizes, including the one-pixel character gap.
+    templates = []
+    for width in (7,8):
+        for height in (9,10,11):
+            glyphs = []
+            for ch in '0123456789x':
+                a = np.zeros((height+2,width+2),np.uint8)
+                if ch=='x':
+                    cv.line(a,(1,4),(width,height),255)
+                    cv.line(a,(width,4),(1,height),255)
+                else:
+                    points = [(1+round(x*(width-1)/7),1+round(y*(height-1)/10))
+                              for x,y in MAIL_STROKES[ch]]
+                    cv.polylines(a,[np.array(points,np.int32)],False,255)
+                glyphs.append(cv.GaussianBlur(a,(3,3),.65))
+            group = np.array(glyphs,np.float32).reshape(11,-1)
+            group -= group.mean(1,keepdims=True)
+            group /= np.linalg.norm(group,axis=1,keepdims=True)
+            templates.append((width,height,group))
+    return templates
+
+
+def outline_count(tile,unit):
+    """Match the entire run backwards from x, using one baseline and pitch."""
+    h,w = tile.shape[:2]
+    crop = tile[:round(unit*.30),-round(min(unit*.91,w*.88)):].astype(np.int16)
+    if min(crop.shape[:2])<5:
+        return
+    ink = np.clip(crop.min(2)-np.ptp(crop,axis=2)*2-57,0,180).astype(np.uint8)
+    scale = 76/unit
+    ink = cv.resize(ink,None,fx=scale,fy=scale,interpolation=cv.INTER_CUBIC)
+    if ink.shape[0]<14 or ink.shape[1]<24:
+        return
+    ink[(ink>60).mean(1)>.75] = 0
+    ink[:2] = 0
+    gray = cv.GaussianBlur(ink,(3,3),.55).astype(np.float32)
+    guesses = {}
+    for width,height,templates in inventory_templates():
+        pitch = width+1
+        windows = np.lib.stride_tricks.sliding_window_view(gray,(height+2,width+2))[1:10]
+        patches = windows.reshape(*windows.shape[:2],-1)
+        patches = patches-patches.mean(2,keepdims=True)
+        patches /= np.maximum(1,np.linalg.norm(patches,axis=2,keepdims=True))
+        scores = patches@templates.T
+        suffix = scores[:,-9:,10]
+        y,x = np.unravel_index(suffix.argmax(),suffix.shape)
+        cross = suffix[y,x]
+        if cross<.72:
+            continue
+        x += scores.shape[1]-9
+        digits = ''
+        strengths = []
+        margins = []
+        while x>=pitch:
+            x -= pitch
+            if np.count_nonzero(ink[y+2:y+2+height,x+1:x+width+1]>55)<3:
+                break
+            values = scores[y,x,:10]
+            digit = values.argmax()
+            best = values[digit]
+            margins.append(best-np.partition(values,-2)[-2])
+            if best<.61 or margins[-1]<.05:
+                digits = ''
+                break
+            strengths.append(best)
+            digits = str(digit)+digits
+        if not digits or digits.startswith('0') or len(digits)>7:
+            continue
+        score = .35*cross+.4*np.mean(strengths)+.25*min(strengths)
+        # Do not let a near tie on just one digit (e.g. 6/8) be
+        # outvoted by easy digits elsewhere in a long number.
+        if score<.91 and min(margins)<.09:
+            score = min(score,.82)
+        guesses[int(digits)] = max(score,guesses.get(int(digits),0))
+    if guesses:
+        value = max(guesses,key=guesses.get)
+        runner = max((s for q,s in guesses.items() if q!=value),default=0)
+        if guesses[value]>=.76 and guesses[value]-runner>=.045:
+            return value,guesses[value]
+
+
 def inventory_quantity(tile,digits,unit,in_panel):
     # A percent sign can be read as x by the digits-only model. Validate it
     # independently when the slot size is known from the surrounding grid.
     if in_panel and has_durability(tile,digits,unit):
         return 1, True
+    outline = outline_count(tile,unit)
+    if outline and outline[1]>=.83:
+        return outline[0], False
     qty = count(tile,digits)
+    if outline and (not qty or len(str(qty))<len(str(outline[0]))):
+        return outline[0], False
     if in_panel and unit<60:
         # Thin strokes in a reduced slot can give a confident but wrong digit.
         # Replace a reading only when two larger renderings agree.
@@ -821,27 +938,89 @@ def icon_scores(tile, titled):
     return ranked
 
 
-def identify_icon(tile, titled=False, mail=False):
-    # Inventory slots and mail use the same artwork with different padding.
-    # Combine the scores before checking ambiguity; a weak second crop should
-    # never break a tie between two near-identical types of ammunition.
+def pooled_icon_vectors(images):
+    # Pool into 4x4 blocks so several offsets can share a compact catalogue.
+    blocks = images.reshape(-1,4,4,6,4,3).mean(axis=(2,4),dtype=np.float32)
+    vectors = (blocks-33).reshape(len(images),-1)
+    return vectors/np.maximum(np.linalg.norm(vectors,axis=1,keepdims=True),1)
+
+
+@lru_cache(maxsize=1)
+def pooled_icon_index():
+    return pooled_icon_vectors(icon_index()[1][:,8:24,4:28])
+
+
+def registered_icons(tile, mail):
+    """Shortlist by coarse colour patches, then align details on the original icons."""
+    names,icons,_ = icon_index()
     h,w = tile.shape[:2]
-    ranked = icon_scores(tile,titled)
-    standard = ranked.copy()
-    if not titled and (mail or max(ranked.values(),default=0)<.94):
-        for fraction in ((.56,.64,.72) if mail else (.88,)):
-            x,y = round(w*(1-fraction)/2),round(h*(1-fraction)/2)
-            for name,score in icon_scores(tile[y:h-y,x:w-x],False).items():
-                ranked[name] = max(score,ranked.get(name,0))
+    scales = (.52,.59,.66,.73) if mail else (.82,.91,1,1.09)
+    views = []
+    for scale in scales:
+        sx,sy = w*scale/32,h*scale/32
+        transform = np.float32([[sx,0,(w-1)/2-15.5*sx],[0,sy,(h-1)/2-15.5*sy]])
+        views.append(cv.warpAffine(tile,transform,(32,32),flags=cv.WARP_INVERSE_MAP|cv.INTER_LINEAR,
+                                   borderValue=(33,33,33)))
+    views = np.stack(views)
+    patches = np.concatenate([views[:,8+y:24+y,4+x:28+x]
+                              for y in (-2,0,2) for x in (-2,0,2)])
+    rough = np.einsum('ij,kj->ki',pooled_icon_index(),pooled_icon_vectors(patches))
+    scores = rough.reshape(9,len(views),-1).max(0)
+    ranked = {}
+    for view,similarity in zip(views,scores):
+        crop = view[8:24,6:26].astype(np.float32)
+        if crop.std()<7 or crop.std(axis=(0,1)).max()<5:
+            continue
+        top = np.argpartition(similarity,-24)[-24:]
+        refs = icons[top,4:28,2:30].astype(np.float32)
+        # Match all candidates at once. Only offsets wholly inside each
+        # 24-pixel reference are valid, never the seam between two icons.
+        corr = cv.matchTemplate(refs.reshape(-1,28,3),crop,cv.TM_CCOEFF_NORMED)
+        windows = corr[np.arange(len(top))[:,None]*24+np.arange(9)]
+        dy,dx = np.unravel_index(windows.reshape(len(top),-1).argmax(1),(9,9))
+        target = crop-33
+        length = np.linalg.norm(target)
+        for i,key in enumerate(top):
+            y,x = dy[i],dx[i]
+            detail = windows[i,y,x]
+            if detail<.68:
+                continue
+            # Correlation handles dimmed items. Retain the colour signal
+            # to distinguish variants sharing the same outline.
+            match = refs[i,y:y+16,x:x+20]-33
+            colour = np.vdot(target,match)/max(length*np.linalg.norm(match),1)
+            name = names[key]
+            ranked[name] = max(ranked.get(name,0),.65*detail+.35*colour)
+    return ranked
+
+
+def identify_icon(tile, titled=False, mail=False):
+    standard = icon_scores(tile,titled)
+    # The title covers part of the detail window on large equipment.
+    aligned = {} if titled else registered_icons(tile,mail)
+    # The two metrics have different scales. Compare runners-up within
+    # each method before accepting a label. A strong tie needs manual review.
+    def winner(scores):
+        if not scores:
+            return '',0,0
+        first = max(scores,key=scores.get)
+        runner = max((value for name,value in scores.items() if name!=first),default=0)
+        return first,scores[first],scores[first]-runner
+
+    full,score,gap = winner(standard)
+    detail,quality,margin = winner(aligned)
+    if score>=.94 and gap>=.012:
+        if quality<.91 or (detail==full and margin>=.004):
+            return full, ()
+    elif quality>=.925 and margin>=.022 and score<.94:
+        return detail, ()
+    ranked = standard.copy()
+    for name,value in aligned.items():
+        ranked[name] = max(value,ranked.get(name,0))
     if not ranked:
         return '', ()
     choices = sorted(ranked,key=ranked.get,reverse=True)
-    first = choices[0]
-    runner_up = ranked[choices[1]] if len(choices)>1 else 0
-    threshold = .94 if standard.get(first,0)>=.94 else .965
-    if ranked[first] >= threshold and ranked[first]-runner_up >= .012:
-        return first, ()
-    candidates = tuple(n for n in choices[:5] if ranked[n]>=.76 and ranked[n]>=ranked[first]-.09)
+    candidates = tuple(n for n in choices[:5] if ranked[n]>=.76 and ranked[n]>=ranked[choices[0]]-.09)
     return '', candidates
 
 
