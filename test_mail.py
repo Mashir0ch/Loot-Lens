@@ -27,3 +27,32 @@ class MailTest(unittest.TestCase):
                     with self.subTest(n=n, scale=scale):
                         tile = sample(n).resize((int(74*scale), int(76*scale)))
                         self.assertEqual(mail_count(np.asarray(tile), engine), n)
+
+
+class AttachmentsTest(unittest.TestCase):
+    def test_attachment_row_with_surrounding_ui(self):
+        from recognition import scan
+        image = Image.new("RGB",(650,216),"#141312")
+        draw = ImageDraw.Draw(image)
+        # Another square panel and a long header in the same selection.
+        draw.rectangle((8,8,197,197),fill="#222121",outline="white")
+        draw.rectangle((211,25,630,58),fill="#222121",outline="#cccccc")
+        for i,colour in enumerate(("#59665b","#701815","#43697a","#c19e7f","#7d5d35")):
+            x = 216+79*i
+            draw.rectangle((x,80,x+73,155),fill="#222121",outline="#393837")
+            height = 9 if i in (2,4) else 21
+            draw.rectangle((x+22,118-height,x+52,118+height),fill=colour)
+            if i==0:
+                draw.rectangle((x+22,99,x+49,108),fill="#a2a19a")
+            # x49, independent of the recognizer's glyph table.
+            draw.line((x+41,140,x+47,147),fill="white")
+            draw.line((x+47,140,x+41,147),fill="white")
+            draw.line((x+55,147,x+55,137,x+49,144,x+56,144),fill="#eeeeee")
+            draw.line((x+58,146,x+59,147,x+64,147,x+65,146,x+65,138,x+64,137,
+                       x+59,137,x+58,138,x+58,141,x+59,142,x+65,142),fill="#eeeeee")
+        expected = [(n+' подарок',49) for n in
+                    ('Большой','Огромный','Обычный','Скромный','Маленький')]
+        for scale in (.8,1,1.25,1.5,2):
+            with self.subTest(scale=scale):
+                pic = image.resize(tuple(round(x*scale) for x in image.size))
+                self.assertEqual([(s.name,s.qty) for s in scan(pic,{},[])],expected)

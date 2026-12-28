@@ -33,6 +33,18 @@ class CounterTest(unittest.TestCase):
         self.assertEqual(stacks[1].name, name)
         self.assertEqual([s.qty for s in stacks], [1, 1, 3, 7, 3])
 
+    def test_percentages_and_quantities(self):
+        from recognition import inventory_quantity
+        with Image.open(FIXTURES/'slot-labels.png') as sheet, \
+                PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            for i,expected in enumerate(((1,True),(1,True),(80,False),(5,False),(13,False))):
+                tile = sheet.crop((74*i,0,74*(i+1),76))
+                for scale in (.8,1,1.5,2):
+                    with self.subTest(i=i,scale=scale):
+                        pic = np.asarray(tile.resize(tuple(round(x*scale) for x in tile.size)))
+                        self.assertEqual(inventory_quantity(pic,engine,len(pic),True),expected)
+
 
 if __name__ == '__main__':
     unittest.main()
