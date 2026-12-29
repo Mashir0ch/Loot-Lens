@@ -37,6 +37,36 @@ class InventoryGridTest(unittest.TestCase):
         self.assertEqual(recover_wide_cards(image,[],[card]),[card])
         self.assertEqual(recover_wide_cards(image,[card],[card]),[card])
 
+    def test_short_cards_above_locked_row_beside_tall_items(self):
+        from PIL import Image
+        from recognition import cropped_grid, cv
+        from tools.ocr_benchmark import counter
+        # Full-height dividers suggest square cards. The two on the
+        # right have a bottom rule halfway down and padlocks beneath them.
+        im = np.full((152,888,3),33,np.uint8)
+        expected = []
+        for j in range(6):
+            x,h = j*148,152 if j<4 else 76
+            im[24:h-15,x+31:x+117] = (80,120,150)
+            im[h-1,x+4:x+144] = 190
+            top = Image.fromarray(im[:76,x:x+148])
+            counter(top,17,False)
+            im[:76,x:x+148] = np.asarray(top)
+            if h==76:
+                yy,xx = np.indices((76,148))
+                im[76:,x:x+148] = np.where((xx+yy)%8<2,34,44)[:,:,None]
+                for off in (37,111):
+                    im[108:121,x+off-6:x+off+6] = 95
+            im[:,x] = 0
+            expected.append((x,0,148,h))
+        for left in (0,296):
+            with self.subTest(left=left):
+                pic = im[:,left:]
+                boxes,unit = cropped_grid(pic,cv.cvtColor(pic,cv.COLOR_RGB2GRAY))
+                target = [(x-left,y,w,h) for x,y,w,h in expected if x>=left]
+                self.assertEqual(boxes,target)
+                self.assertEqual(unit,76)
+
     def test_header_above_category_rule(self):
         from recognition import inventory_toolbar
         image = np.full((182,317,3),52,np.uint8)

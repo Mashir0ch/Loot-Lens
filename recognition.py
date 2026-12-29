@@ -397,6 +397,20 @@ def cropped_grid(im, gray):
         parts = [split_wide_cards(im,box) for box in boxes]
         if any(len(pair)>1 for pair in parts):
             return reading_order([b for pair in parts for b in pair]),dy/2
+        # The lower half of a merged slot may contain two padlocks.
+        # split_wide_cards returns just the upper item in that case.
+        # Keep the shorter box only with independent evidence of locked
+        # space below it. A pale line on a tall item is not sufficient.
+        trimmed = []
+        for box,(upper,) in zip(boxes,parts):
+            x,y,width,height = box
+            end = upper[1]+upper[3]
+            if upper!=box and locked_empty(im[end:y+height,x:x+width]):
+                trimmed.append(upper)
+            else:
+                trimmed.append(box)
+        if trimmed!=boxes:
+            return reading_order(trimmed),dy/2
     # A visible title can belong to a tall item clipped at the bottom.
     # Extend only its own columns, never a stack with a complete lower line.
     if .32*dy < h-ys[-1] < .66*dy:
