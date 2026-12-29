@@ -27,6 +27,20 @@ class GiftWeightTest(unittest.TestCase):
             self.assertIsNone(gift_quantity(tile,None,None,counter=14))
             self.assertIsNone(gift_quantity(tile,None,None))
 
+    def test_decimal_weight_cannot_override_independent_counter(self):
+        from recognition import gift_quantity
+        tile = np.zeros((68,133,3),np.uint8)
+        # 5.4 kg => 27. Both readers can mistake a cleaned 5 for a 9
+        # and agree on 9.4 kg => 47 even though the upper corner is clear.
+        with patch('recognition.scaled_inventory_count',return_value=27):
+            with patch('recognition.read',side_effect=['9.4 кг','94']*2):
+                self.assertIsNone(gift_quantity(tile,None,None,counter=27))
+            with patch('recognition.read',side_effect=['9.4 кг','94','5,4 кг','54']):
+                self.assertEqual(gift_quantity(tile,None,None,counter=27),27)
+        # Keep recovery when OCR dropped the leading digit.
+        with patch('recognition.read',side_effect=['5.4 кг','54']):
+            self.assertEqual(gift_quantity(tile,None,None,counter=7),27)
+
     def test_right_clipped_bag(self):
         with Image.open(ROOT/'tests/mixed.png') as image:
             bag = image.crop((2,89,76,165))

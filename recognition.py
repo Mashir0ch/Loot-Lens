@@ -302,25 +302,28 @@ def column_fits(vx,xx,height,strict):
         # A tight selection often omits one or both outer strokes.
         left = peaks[0] if peaks[0]<.56*w/cols else 0
         right = peaks[-1] if w-peaks[-1]<.56*w/cols else w
-        if strict and len(peaks)==cols and (left==0)!=(right==w):
-            # Extrapolate one missing outer rule from all the visible ones.
-            # Otherwise even a small margin can bias a high-DPI fit.
-            pitch = (peaks[-1]-peaks[0])/(cols-1)
-            if right==w and abs(w-peaks[-1]-pitch)<.06*pitch:
-                right = min(w,round(peaks[-1]+pitch))
-            if left==0 and abs(peaks[0]-pitch)<.06*pitch:
-                left = max(0,round(peaks[0]-pitch))
         dx = (right-left)/cols
+        origin = left
+        if strict and len(peaks)>=3 and (left==0)!=(right==w):
+            # Missing interior rules are common on multi-slot items. Estimate
+            # pitch between the outer visible strokes, then clip only the
+            # extrapolated edge. A clipped edge must not shift every column.
+            pitch = (peaks[-1]-peaks[0])/(cols-1)
+            gap = w-peaks[-1] if right==w else peaks[0]
+            if (.8*pitch<gap<=pitch or
+                    (len(peaks)==cols and abs(gap-pitch)<.06*pitch)):
+                dx = pitch
+                origin = peaks[0] if right==w else peaks[0]-pitch
         dy = dx*76/74
         single_row = .9*dy<height<1.35*dy
-        if not 35<=dx<=(300 if single_row else 200):
+        if not 35<=dx<=300:
             continue
         # With just two solid strokes only accept a complete strip of
         # equally spaced interior dividers between the two cropped edges.
         if strict and len(peaks)==2 and not (single_row and len(peaks)==cols-1 and
                                              left==0 and right==w):
             continue
-        xs = np.rint(np.linspace(left,right,cols+1)).astype(int)
+        xs = np.rint(origin+np.arange(cols+1)*dx).astype(int).clip(0,w)
         fit = [x for x in peaks if min(abs(xs-x))<=3]
         edges = len(fit) + int(left!=peaks[0]) + int(right!=peaks[-1])
         if (len(fit)<2 or edges<max(3,cols*.48) or vx[fit].sum()<vx[peaks].sum()*.60
@@ -334,6 +337,26 @@ def column_fits(vx,xx,height,strict):
                 xs[j] = x
         strong = edges>=cols/2+1 and min(vx[fit])>=.42
         yield xs.tolist(),dx,dy,strong,vx[fit].sum()-.08*cols
+
+
+def above_locks(im,gray,box,upper):
+    """Shorten a merged card only if the remaining space contains locks."""
+    x,y,width,height = box
+    if upper==box and width<140 and .88<width/height<1.08:
+        # At low DPI the bottom rule loses brightness. Measure its
+        # contrast against the neighbouring rows before testing locks.
+        mid = y+round(width*76/148)
+        band = gray[mid-4:mid+4,x+4:x+width-4].astype(np.int16)
+        if len(band)==8:
+            light = 2*band[1:-1]-band[0]-band[-1]
+            response = (light>40).mean(1)
+            if response.max()>.82:
+                upper = (x,y,width,mid-2+int(response.argmax())-y)
+    tail = im[upper[1]+upper[3]:y+height,x:x+width]
+    if upper!=box and (locked_empty(tail) or
+            all(locked_empty(cell) for cell in np.array_split(tail,2,axis=1))):
+        return upper
+    return box
 
 
 def cropped_grid(im, gray):
@@ -368,6 +391,10 @@ def cropped_grid(im, gray):
     for strict in (False,True):
         for xs,dx,dy,strong,support in column_fits(vx,xx,h,strict):
             for score,ys in fitted_rows(gray[:,xs[0]:xs[-1]],hy,yy,dy,strong):
+                # A large pitch represents a single strip of 2x2 cards.
+                # Test the fitted rows, not the margins outside the panel.
+                if dx>200 and len(ys)!=2:
+                    continue
                 quality = score+support
                 if best is None or quality>best[0]:
                     best = quality,xs,ys,dx,dy,strong
@@ -380,6 +407,21 @@ def cropped_grid(im, gray):
     vertical = cv.morphologyEx(vertical.astype(np.uint8),cv.MORPH_CLOSE,
                                 np.ones((5,1),np.uint8)).astype(bool)
     boxes = join_slots(im,vertical,horizontal,xs,ys,dx,dy,soft=True)
+    if dx<70 and (not boxes or any(width>3.5*dx for _,_,width,_ in boxes)):
+        # A thin separator can blend into both neighbouring cells. Repair
+        # only malformed regions or merged wide cards, at fitted positions
+        # with a continuous neutral dark line and some visible contrast.
+        span = slice(ys[0]+4,ys[-1]-4)
+        for x in xs[1:-1]:
+            columns = slice(x-2,x+3)
+            stripe = dark[span,columns].mean(0)
+            strength = vertical[span,columns].mean(0)
+            usable = (stripe>.90)&(strength>.24)
+            if usable.any() and all(vertical[start+4:end-4,columns].mean(0).max()>.24
+                                    for start,end in zip(ys,ys[1:])):
+                pos = x-2+int((strength*usable).argmax())
+                vertical[:,pos] |= dark[:,pos]
+        boxes = join_slots(im,vertical,horizontal,xs,ys,dx,dy,soft=True)
     if not boxes or len(boxes)<2:
         return
     if all(width<1.5*dx for _,_,width,_ in boxes):
@@ -401,14 +443,7 @@ def cropped_grid(im, gray):
         # split_wide_cards returns just the upper item in that case.
         # Keep the shorter box only with independent evidence of locked
         # space below it. A pale line on a tall item is not sufficient.
-        trimmed = []
-        for box,(upper,) in zip(boxes,parts):
-            x,y,width,height = box
-            end = upper[1]+upper[3]
-            if upper!=box and locked_empty(im[end:y+height,x:x+width]):
-                trimmed.append(upper)
-            else:
-                trimmed.append(box)
+        trimmed = [above_locks(im,gray,box,upper) for box,(upper,) in zip(boxes,parts)]
         if trimmed!=boxes:
             return reading_order(trimmed),dy/2
     # A visible title can belong to a tall item clipped at the bottom.
@@ -1010,7 +1045,7 @@ def raster_templates(mail):
     return templates
 
 
-def counter_pixels(tile,unit,chroma=2):
+def counter_pixels(tile,unit,chroma=2,*,local=None):
     mail = unit is None
     h,w = tile.shape[:2]
     if mail:
@@ -1019,8 +1054,21 @@ def counter_pixels(tile,unit,chroma=2):
     else:
         band = tile[:round(unit*.3),-round(min(unit*.91,w*.88)):]
         kx = ky = 152/unit
-    a = band.astype(np.int16)
-    ink = np.clip(a.min(2)-np.ptp(a,axis=2)*chroma-46,0,180).astype(np.uint8)
+    if local:
+        # Opening removes the narrow digit strokes but keeps the artwork.
+        # Limit the gain where the background is almost white.
+        radius = max(1,round(2*(h if mail else unit)/76))
+        kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE,(2*radius+1,)*2)
+        level = band.min(2)
+        bg = cv.morphologyEx(level,cv.MORPH_OPEN,kernel)
+        if local=='relative':
+            bg = bg.astype(np.float32).clip(70,185)
+            ink = np.clip((level-bg)*255/(255-bg)-40,0,180).astype(np.uint8)
+        else:
+            ink = cv.subtract(level,bg).clip(max=180)
+    else:
+        a = band.astype(np.int16)
+        ink = np.clip(a.min(2)-np.ptp(a,axis=2)*chroma-46,0,180).astype(np.uint8)
     ink[(ink>60).mean(1)>.75] = 0
     im = cv.resize(ink,None,fx=kx,fy=ky,interpolation=cv.INTER_CUBIC)
     if im.shape[0]<30 or im.shape[1]<50:
@@ -1149,6 +1197,51 @@ def counter_fallback(tile, unit, img):
             value = raster_digits(soft,False) or anchored_count(soft,False,size)
             if value and value>=10:
                 return value
+    if size<40 or img.max()<45:
+        return
+    if mail:
+        if size<65:
+            return reduced_mail_count(tile,size)
+        return
+    return contrast_count(tile,unit,img,soft if size<65 else None)
+
+
+def reduced_mail_count(tile,size):
+    # Use a stricter margin per glyph after local enhancement. A
+    # high overall score must not resolve a tie on the last digit.
+    contrast = counter_pixels(tile,None,local='absolute')
+    value = anchored_count(contrast,True,size)
+    strict = raster_digits(contrast,True,strict=True)
+    if value and strict and value!=strict:
+        return
+    if (value or strict or 0)>=10:
+        return value or strict
+    soft = counter_pixels(tile,None,chroma=.5)
+    cut = anchored_count(soft,True,size,cut=6)
+    if cut and cut>=10 and cut==anchored_count(soft,True,size,cut=8):
+        return cut
+
+
+def contrast_count(tile,unit,img,soft):
+    # A top-hat filter can lose a stroke in a bright patch. Require
+    # confirmation from a different normalization or an untouched crop.
+    relative = counter_pixels(tile,unit,local='relative')
+    absolute = counter_pixels(tile,unit,local='absolute')
+    if relative is None or absolute is None or percent_counter(relative) or percent_counter(absolute):
+        return
+    def complete(pic):
+        return anchored_count(pic,False,unit) or raster_digits(pic,False,strict=True)
+    a,b = complete(relative),complete(absolute)
+    if a and b:
+        return a if a==b else None
+    proposed = a or b
+    if proposed and unit<65:
+        for pic in (img,soft):
+            if pic is None or percent_counter(pic):
+                continue
+            if (proposed==anchored_count(pic,False,unit,cut=6) and
+                    proposed==anchored_count(pic,False,unit,cut=8)):
+                return proposed
 
 
 def raster_count(tile,unit=None):
@@ -1157,7 +1250,7 @@ def raster_count(tile,unit=None):
         return raster_digits(img,unit is None)
 
 
-def raster_digits(img,mail):
+def raster_digits(img,mail,strict=False):
     """Match a pixel-aligned counter as one run at twice the UI resolution.
     A prefix in mail and a suffix in inventory anchor the digit positions.
     A thin 1 may leave a wide gap, so do not split at blank columns.
@@ -1224,6 +1317,8 @@ def raster_digits(img,mail):
     if not mail:
         digits = digits[::-1]
     if digits and not digits.startswith('0'):
+        if strict and (min(margins)<.068 or min(strengths)<.78 or not 7<=y<=17):
+            return
         if obscured:
             # Only accept a partly covered interior glyph when the visible
             # digits on both sides also support the complete run.
@@ -1879,7 +1974,15 @@ def gift_quantity(tile, api, digits, tall=False, counter=None):
             continue
         if grams:
             return int(grams)//200
-        return int(kg)*5 + int(fraction or 0)//2 or None
+        expected = int(kg)*5 + int(fraction)//2
+        if counter and counter!=expected and len(str(counter))==len(str(expected)):
+            # Both OCR engines can make the same mistake on the cleaned
+            # weight strip. A complete, independently anchored counter is
+            # stronger evidence than a conflicting decimal on that strip.
+            if (raster_count(tile,unit)==counter or
+                    scaled_inventory_count(tile,unit)==counter):
+                continue
+        return expected or None
 
 
 def compact_mail_number(band):

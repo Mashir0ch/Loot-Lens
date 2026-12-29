@@ -140,6 +140,32 @@ class CounterTest(unittest.TestCase):
                         else:
                             self.assertEqual(inventory_quantity(tile,engine,51,True),(qty,False))
 
+    def test_counters_over_coloured_edges(self):
+        from PIL import ImageDraw
+        from recognition import inventory_quantity, mail_count
+        from tools.ocr_benchmark import BACKGROUND, counter
+        # Resize the entire card after drawing. Partial coverage by the
+        # sprite changes individual strokes, including the leading 1.
+        examples = [(False,80,(90,60,40),49,'rectangle'),
+                    (True,65,(70,90,115),55,'ellipse'),
+                    (False,6,(170,125,92),67,'rectangle'),
+                    (True,12,(128,128,128),49,'rectangle'),
+                    (False,12,(120,120,125),63,'ellipse'),
+                    (False,5,(70,90,115),65,'rectangle')]
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            for mail,qty,colour,right,shape in examples:
+                with self.subTest(mail=mail,qty=qty):
+                    image = Image.new('RGB',(74,76),BACKGROUND)
+                    draw = ImageDraw.Draw(image)
+                    getattr(draw,shape)((7,11 if mail else 5,right,61 if mail else 65),colour)
+                    counter(image,qty,mail)
+                    tile = np.asarray(image.resize((50,51)))
+                    if mail:
+                        self.assertEqual(mail_count(tile,engine),qty)
+                    else:
+                        self.assertEqual(inventory_quantity(tile,engine,51,True),(qty,False))
+
     def test_reduced_percent_is_not_a_stack(self):
         from PIL import ImageDraw
         from recognition import inventory_quantity, raster_count

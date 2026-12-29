@@ -67,6 +67,37 @@ class InventoryGridTest(unittest.TestCase):
                 self.assertEqual(boxes,target)
                 self.assertEqual(unit,76)
 
+    def test_cropped_edge_does_not_move_internal_strokes(self):
+        from recognition import column_fits
+        # Missing rules inside the 2-slot cards. The last cell has lost
+        # five pixels to the selection boundary. Test the mirror too.
+        width = 611
+        visible = [24,172,246,320,542]
+        expected = [24,98,172,246,320,394,468,542,611]
+        for mirror in (False,True):
+            xs = [width-x for x in reversed(visible)] if mirror else visible
+            wanted = [width-x for x in reversed(expected)] if mirror else expected
+            strength = np.zeros(width)
+            strength[xs] = .98
+            matches = list(column_fits(strength,xs,266,True))
+            self.assertIn((wanted,74,76),[fit[:3] for fit in matches])
+
+    def test_faint_rule_requires_locked_space_below(self):
+        from recognition import above_locks, cv
+        box = (0,0,100,102)
+        tile = np.full((102,100,3),34,np.uint8)
+        tile[50,4:-4] = 65
+        def upper():
+            return above_locks(tile,cv.cvtColor(tile,cv.COLOR_RGB2GRAY),box,box)
+        self.assertEqual(upper(),box)
+        yy,xx = np.indices((51,100))
+        tile[51:] = np.where((xx+yy)%8<2,34,44)[:,:,None]
+        self.assertEqual(upper(),(0,0,100,51))
+        # A dark item with a counter next to a padlock must not be lost.
+        tile[55:64,33:45] = 214
+        tile[66:91,10:40] = (54,40,20)
+        self.assertEqual(upper(),box)
+
     def test_header_above_category_rule(self):
         from recognition import inventory_toolbar
         image = np.full((182,317,3),52,np.uint8)
