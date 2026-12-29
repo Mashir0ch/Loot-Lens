@@ -161,6 +161,24 @@ def icons(data, indices, stress=False):
                        ms=round(ms,3), **params)
 
 
+def overlay(data, indices):
+    """Measure counters on exactly the same artwork as the ordinary icon suite."""
+    with rec.ocr_engines() as (_, digits):
+        digits.SetVariable('tessedit_char_whitelist','0123456789xX')
+        for i in indices:
+            for mail in (False,True):
+                tile, params = card(data,i,mail)
+                h,w = tile.shape[:2]
+                unit = h/(2 if h>1.5*w else 1)
+                start = time.perf_counter()
+                qty = (rec.mail_count(tile,digits) if mail else
+                       rec.inventory_quantity(tile,digits,unit,True)[0])
+                ms = (time.perf_counter()-start)*1000
+                yield dict(i=i, split=data.split[i], view='mail' if mail else 'inventory',
+                           expected=params['qty'], answer=qty, dpi=params['dpi'],
+                           outcome='correct' if params['qty']==qty else 'wrong' if qty else 'miss',
+                           ms=round(ms,3))
+
 
 def scene(data, ids, view, serial, font=None):
     """One labelled screenshot. Its DPI and crop variants stay in the same split."""
@@ -235,7 +253,8 @@ def score_scan(stacks, expected):
         stack = stacks[j]
         fields.append(dict(i=i,found=True,position=j,expected=qty,qty=stack.qty,answer=stack.name,
                            source=stack.source,correct=stack.name==name,
-                           choice=name in stack.candidates,options=len(stack.candidates)))
+                           choice=name in stack.candidates,options=len(stack.candidates),
+                           top5=name in stack.candidates[:5]))
     return fields, [stacks[j] for j in sorted(remaining)]
 
 
@@ -281,7 +300,6 @@ def counts():
                     yield dict(view='mail' if mail else 'inventory', dpi=scale,
                                expected=q, answer=ans, ms=round(ms,3),
                                outcome='correct' if ans==q else 'wrong' if ans else 'miss')
-
 
 
 def negatives(data, indices, limit):
@@ -335,6 +353,7 @@ def scan_stats(row):
         stats['name'] += int(card['correct'])
         stats['wrong_name'] += int(bool(card['answer']) and not card['correct'])
         stats['choice'] += int(card['choice'])
+        stats['top5'] += int(card['top5'])
         stats['options'] += card['options']
         stats['joint'] += int(qty and card['correct'])
         stats['wrong_joint'] += int(bool(card['qty'] and card['answer']) and
@@ -348,7 +367,8 @@ def scan_stats(row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('suite', choices=['icons','stress','inventory','mail','titles','counts','negatives'])
+    parser.add_argument('suite', choices=['icons','stress','inventory','mail','titles',
+                                         'counts','overlay','negatives'])
     parser.add_argument('--split', choices=['dev','holdout','all'], default='dev')
     parser.add_argument('--source', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path)
@@ -369,12 +389,13 @@ def main():
         indices = [i for i,split in enumerate(data.split) if args.split in (split,'all')]
         if args.suite=='negatives':
             rows = negatives(data,indices,args.limit or 400)
-        elif args.suite in ('icons','stress'):
+        elif args.suite in ('icons','stress','overlay'):
             indices.sort(key=lambda i:digest(f'order-v1/{i}'))
             indices = indices[:args.limit]
             print('Entries:', len(indices), 'using original PNG:', sum(i in data.files for i in indices),
                   flush=True)
-            rows = icons(data, indices, args.suite=='stress')
+            rows = (overlay(data,indices) if args.suite=='overlay' else
+                    icons(data, indices, args.suite=='stress'))
         else:
             from PIL import ImageFont
             font = ImageFont.truetype(str(args.font),12) if args.font else None
@@ -388,6 +409,9 @@ def main():
                 stats.update(scan_stats(row))
             else:
                 stats[row['outcome']] += 1
+                if args.suite in ('icons','stress') and not row['answer']:
+                    stats['top5'] += int(data.names[row['i']] in row['options'][:5])
+                    stats['options'] += len(row['options'])
             times.append(row['ms'])
             if output:
                 print(json.dumps(row,ensure_ascii=False), file=output)
