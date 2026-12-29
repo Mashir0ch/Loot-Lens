@@ -1,0 +1,141 @@
+"""Exercise the packaged POST client over loopback with a temporary test CA."""
+import argparse
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+
+class Stub(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_CONNECT(self):
+        self.server.calls.append('proxy')
+        self.send_error(407)
+
+    def do_GET(self):
+        self.server.calls.append('redirect')
+        self.send_error(404)
+
+    def do_POST(self):
+        self.server.calls.append(self.path)
+        assert self.connection.selected_alpn_protocol()=='http/1.1'
+        assert self.headers['Content-Type']=='application/json'
+        assert self.headers['Accept']=='application/json'
+        length = int(self.headers['Content-Length'])
+        assert 0 < length <= 4100000
+        data = json.loads(self.rfile.read(length))
+        assert self.headers['User-Agent']=='PoligonLoot/'+self.server.version
+        assert data['version']==self.server.version
+        assert all(data[key].startswith('iVBORw0KGgo') for key in ('selection','result'))
+        if not self.server.status:
+            self.close_connection = True
+            return
+        self.send_response(self.server.status)
+        if self.server.status==302:
+            self.send_header('Location','/elsewhere')
+        self.end_headers()
+        self.wfile.write(b'{"number":39}')
+
+
+@contextmanager
+def serve(context=None):
+    with HTTPServer(('127.0.0.1',0),Stub) as server:
+        server.calls = []
+        if context:
+            server.socket = context.wrap_socket(server.socket,server_side=True)
+        thread = Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def check(app_root, folder):
+    sys.path.insert(0,str(app_root.resolve()))
+    from PIL import Image
+    import desktop
+    from updater import VERSION
+
+    key, cert = folder/'key.pem', folder/'cert.pem'
+    subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes','-x509','-days','1',
+                    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
+                    '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert,key)
+    context.set_alpn_protocols(['http/1.1'])
+    system = ssl.create_default_context()
+    assert system.check_hostname and system.verify_mode==ssl.CERT_REQUIRED
+    if sys.platform=='win32':
+        assert system.cert_store_stats()['x509_ca']>0
+    print('Report client',VERSION,sys.version.split()[0],ssl.OPENSSL_VERSION,
+          'system CA count',system.cert_store_stats()['x509_ca'])
+
+    def send():
+        return desktop.save_feedback(Image.new('RGB',(43,78),'red'),[],{},remote=True)
+
+    with serve(context) as server, serve() as proxy:
+        server.version,server.status = VERSION,200
+        desktop.REPORT_URL = f'https://127.0.0.1:{server.server_port}/report'
+        # Scope the proxy and trust settings to this test process. Neither
+        # the system certificate store nor the production endpoint is touched.
+        with patch.dict(os.environ,{'no_proxy':'127.0.0.1','NO_PROXY':'127.0.0.1'}):
+            try:
+                send()
+            except URLError as error:
+                assert isinstance(error.reason,ssl.SSLCertVerificationError)
+                assert 'сертификат' in desktop.report_error(error)
+            else:
+                raise AssertionError('Accepted an untrusted issuer')
+            assert not server.calls
+            with patch.dict(os.environ,SSL_CERT_FILE=str(cert)):
+                assert send()==39 and server.calls==['/report']
+                rejected = (302,403,407,413,429,502,503)
+                for status in rejected:
+                    server.status = status
+                    try:
+                        send()
+                    except HTTPError as error:
+                        assert error.code==status
+                        error.close()
+                    else:
+                        raise AssertionError(status)
+                server.status = 0
+                try:
+                    send()
+                except (ConnectionError,URLError) as error:
+                    assert 'мог дойти' in desktop.report_error(error)
+                else:
+                    raise AssertionError('Missing response was accepted')
+                with patch.dict(os.environ,{'no_proxy':'','NO_PROXY':'',
+                        'https_proxy':f'http://127.0.0.1:{proxy.server_port}'}):
+                    try:
+                        send()
+                    except URLError as error:
+                        assert '407' in desktop.report_error(error)
+                    else:
+                        raise AssertionError('Proxy refusal was ignored')
+                assert proxy.calls==['proxy']
+                assert server.calls==['/report']*(2+len(rejected))
+    desktop.catalog.db.close()
+    print('Verified strict TLS, POST /report, no redirects, HTTP errors, disconnect and proxy 407')
+
+
+if __name__=='__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app-root',type=Path,default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='loot-tls-') as temp:
+        os.environ['LOCALAPPDATA'] = temp
+        check(args.app_root,Path(temp))

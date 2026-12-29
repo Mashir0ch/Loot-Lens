@@ -324,7 +324,10 @@ def post_report(data):
         'Accept':'application/json', 'User-Agent':'PoligonLoot/'+VERSION})
     # The default context loads the Windows ROOT and CA stores. Retain
     # urllib's system proxy handling, including the proxy bypass list.
-    opener = build_opener(HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
+    context = ssl.create_default_context()
+    if ssl.HAS_ALPN:
+        context.set_alpn_protocols(['http/1.1'])
+    opener = build_opener(HTTPSHandler(context=context),NoRedirect())
     with opener.open(request,timeout=45) as response:
         reply = json.loads(response.read(1024))
         number = reply.get('number') if isinstance(reply,dict) else None
