@@ -206,7 +206,9 @@ def join_slots(im,vertical,horizontal,xs,ys,dx,dy,require_wide=False,soft=False)
     def separated(mask,at,start,end):
         segment = mask[start+4:end-4,max(0,at-2):at+3]
         if soft:
-            return segment.any(axis=1).mean()>.56
+            # Speckled artwork can occupy a five-pixel band without forming
+            # one straight divider. Require support along a common line.
+            return segment.any(axis=1).mean()>.56 and segment.mean(axis=0).max()>.40
         return segment.mean(axis=0).max()>.54
 
     boxes = []
@@ -290,6 +292,50 @@ def fitted_rows(gray, support, anchors, dy, strong_columns):
         yield score,ys
 
 
+def column_fits(vx,xx,height,strict):
+    """Propose pitches without skipping a strong internal separator."""
+    w = len(vx)
+    peaks = [x for x in xx if vx[x]>.9] if strict else xx
+    if len(peaks)<2:
+        return
+    for cols in range(3,13):
+        # A tight selection often omits one or both outer strokes.
+        left = peaks[0] if peaks[0]<.56*w/cols else 0
+        right = peaks[-1] if w-peaks[-1]<.56*w/cols else w
+        if strict and len(peaks)==cols and (left==0)!=(right==w):
+            # Extrapolate one missing outer rule from all the visible ones.
+            # Otherwise even a small margin can bias a high-DPI fit.
+            pitch = (peaks[-1]-peaks[0])/(cols-1)
+            if right==w and abs(w-peaks[-1]-pitch)<.06*pitch:
+                right = min(w,round(peaks[-1]+pitch))
+            if left==0 and abs(peaks[0]-pitch)<.06*pitch:
+                left = max(0,round(peaks[0]-pitch))
+        dx = (right-left)/cols
+        dy = dx*76/74
+        single_row = .9*dy<height<1.35*dy
+        if not 35<=dx<=(300 if single_row else 200):
+            continue
+        # With just two solid strokes only accept a complete strip of
+        # equally spaced interior dividers between the two cropped edges.
+        if strict and len(peaks)==2 and not (single_row and len(peaks)==cols-1 and
+                                             left==0 and right==w):
+            continue
+        xs = np.rint(np.linspace(left,right,cols+1)).astype(int)
+        fit = [x for x in peaks if min(abs(xs-x))<=3]
+        edges = len(fit) + int(left!=peaks[0]) + int(right!=peaks[-1])
+        if (len(fit)<2 or edges<max(3,cols*.48) or vx[fit].sum()<vx[peaks].sum()*.60
+                or any(vx[x]>.73 and x not in fit for x in peaks)):
+            continue
+        if strict and any(vx[x]>.73 and min(abs(xs-x))>.15*dx for x in xx):
+            continue
+        for x in fit:
+            j = int(np.argmin(abs(xs-x)))
+            if abs(xs[j]-x)>1:
+                xs[j] = x
+        strong = edges>=cols/2+1 and min(vx[fit])>=.42
+        yield xs.tolist(),dx,dy,strong,vx[fit].sum()-.08*cols
+
+
 def cropped_grid(im, gray):
     """Fit a single selection from both axes, even when every column spans two slots."""
     h,w = gray.shape
@@ -317,33 +363,16 @@ def cropped_grid(im, gray):
     if not 2<=len(xx)<=18 or len(yy)>30:
         return
     best = None
-    for cols in range(3,13):
-        # A tight selection often omits one or both outer strokes. Fit
-        # those edges only when the interior rules and row spacing agree.
-        left = xx[0] if xx[0]<.56*w/cols else 0
-        right = xx[-1] if w-xx[-1]<.56*w/cols else w
-        dx = (right-left)/cols
-        dy = dx*76/74
-        if not 35<=dx<=200:
-            continue
-        xs = np.rint(np.linspace(left,right,cols+1)).astype(int)
-        fit = [x for x in xx if min(abs(xs-x))<=3]
-        # A proposed pitch cannot skip a full-height column boundary.
-        edges = len(fit) + int(left!=xx[0]) + int(right!=xx[-1])
-        if (len(fit)<2 or edges<max(3,cols*.48) or vx[fit].sum()<vx[xx].sum()*.60
-                or any(vx[x]>.73 and x not in fit for x in xx)):
-            continue
-        # Adjust the fitted pitch to locally visible strokes. A clipped
-        # edge can bias the interpolation by several pixels near the end.
-        for x in fit:
-            j = int(np.argmin(abs(xs-x)))
-            if abs(xs[j]-x)>1:
-                xs[j] = x
-        strong = edges>=cols/2+1 and min(vx[fit])>=.42
-        for score,ys in fitted_rows(gray[:,left:right],hy,yy,dy,strong):
-            quality = score+vx[fit].sum()-.08*cols
-            if best is None or quality>best[0]:
-                best = quality,xs.tolist(),ys,dx,dy,strong
+    # A dark inset icon edge can mask a missing outer frame. Retry only
+    # after the normal fit fails, using full-height dividers as anchors.
+    for strict in (False,True):
+        for xs,dx,dy,strong,support in column_fits(vx,xx,h,strict):
+            for score,ys in fitted_rows(gray[:,xs[0]:xs[-1]],hy,yy,dy,strong):
+                quality = score+support
+                if best is None or quality>best[0]:
+                    best = quality,xs,ys,dx,dy,strong
+        if best is not None:
+            break
     if best is None:
         return
     _,xs,ys,dx,dy,strong = best
@@ -2200,6 +2229,13 @@ def split_wide_cards(im, box):
     corner = second[:round(slot*.26),-round(w*.32):]
     if np.count_nonzero(corner.min(axis=2)>145)<10 or not occupied(second):
         return [box]
+    # A titled card can have a pale line and bright artwork halfway down.
+    # In that case require actual counter evidence for a second stack.
+    if .88<w/h<1.08 and w>=90:
+        rule = im[y+round(h*.135):y+round(h*.18),x+w//12:x+w-w//12]
+        if ((rule.min(2)>90)&(np.ptp(rule,axis=2)<25)).mean(1).max()>.8:
+            if not raster_count(second,slot):
+                return [box]
     return [first,(x,y+end,w,len(second))]
 
 

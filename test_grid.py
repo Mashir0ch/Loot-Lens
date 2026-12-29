@@ -188,6 +188,49 @@ class InventoryGridTest(unittest.TestCase):
                 np.testing.assert_allclose(found,np.array(expected)*scale,atol=3)
                 self.assertAlmostEqual(panels[0][1],76*scale,delta=2)
 
+    def test_large_titled_strip_with_cropped_borders(self):
+        from PIL import Image, ImageDraw
+        from recognition import cv, inventory_panels, reading_order
+        from tools.ocr_benchmark import counter
+        image = Image.new('RGB',(460,168),'#303030')
+        expected = []
+        for j in range(3):
+            tile = Image.new('RGB',(148,152),'#22201f')
+            draw = ImageDraw.Draw(tile)
+            draw.line((0,0,0,151),'black')
+            draw.line((0,0,147,0),'black')
+            draw.rectangle((22,42,122,136),fill='#806048')
+            draw.line((7,23,141,23),'#999999')
+            draw.line((4,151,144,151),'#bbbbbb')
+            counter(tile,12,False)
+            image.paste(tile,(8+148*j,8))
+            expected.append((8+148*j,8,148,152))
+        for trim,scale in ((4,1.5),(9,2)):
+            with self.subTest(trim=trim,scale=scale):
+                pic = image.crop((trim,trim,image.width-trim,image.height-trim))
+                im = np.asarray(pic.resize(tuple(round(n*scale) for n in pic.size)))
+                panels = inventory_panels(im,cv.cvtColor(im,cv.COLOR_RGB2GRAY))
+                boxes = reading_order([b for panel,_ in panels for b in panel])
+                np.testing.assert_allclose(boxes,(np.array(expected)-[trim,trim,0,0])*scale,atol=4)
+
+    def test_title_with_pale_artwork_or_second_counter(self):
+        from PIL import Image
+        from recognition import split_wide_cards
+        from tools.ocr_benchmark import counter
+        im = np.full((152,148,3),33,np.uint8)
+        im[23,7:-7] = 153
+        im[75,4:-4] = 192
+        im[25:65,30:110] = (130,85,60)
+        im[105:138,22:120] = (120,98,78)
+        im[83:94,104:116] = 205
+        box = (0,0,148,152)
+        self.assertEqual(split_wide_cards(im,box),[box])
+        im[83:94,104:116] = 33
+        bottom = Image.fromarray(im[76:])
+        counter(bottom,12,False)
+        im[76:] = np.asarray(bottom)
+        self.assertEqual(split_wide_cards(im,box),[(0,0,148,76),(0,76,148,76)])
+
     def test_catalogue_proportions_and_aliases(self):
         from PIL import Image
         from recognition import icon_index, identify_icon
