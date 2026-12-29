@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OCR = ["test_counter", "test_grid", "test_mail", "test_weight"]
+OCR = ["test_counter", "test_grid", "test_mail", "test_weight", "test_titles", "test_ocr_benchmark"]
 
 def run(args, env):
     result = subprocess.run([sys.executable, *args], cwd=ROOT, env=env,

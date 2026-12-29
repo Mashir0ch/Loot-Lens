@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from functools import lru_cache
 from contextlib import contextmanager
 from threading import local
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 ITEMS = json.loads((ROOT / 'items.json').read_text('utf8'))
 ITEMS.update(gift1='Огромный подарок', gift2='Большой подарок')
 NAMES = sorted(set(ITEMS.values()))
-COUNT = re.compile(r'(?<![.,0-9])(\d{1,7})\s*[xх×ХX]|[xх×ХX]\s*(\d{1,7})\b')
+COUNT = re.compile(r'(?<![\w.,-])(\d{1,7})\s*[xх×ХX](?!\w)|(?<!\w)[xх×ХX]\s*(\d{1,7})\b')
 
 
 @lru_cache(maxsize=16384)
@@ -966,11 +967,7 @@ def raster_templates(mail):
     return templates
 
 
-def raster_count(tile,unit=None):
-    """Match a pixel-aligned counter as one run at twice the UI resolution.
-    A prefix in mail and a suffix in inventory anchor the digit positions.
-    A thin 1 may leave a wide gap, so do not split at blank columns.
-    """
+def counter_pixels(tile,unit,chroma=2):
     mail = unit is None
     h,w = tile.shape[:2]
     if mail:
@@ -980,12 +977,150 @@ def raster_count(tile,unit=None):
         band = tile[:round(unit*.3),-round(min(unit*.91,w*.88)):]
         kx = ky = 152/unit
     a = band.astype(np.int16)
-    ink = np.clip(a.min(2)-np.ptp(a,axis=2)*2-46,0,180).astype(np.uint8)
+    ink = np.clip(a.min(2)-np.ptp(a,axis=2)*chroma-46,0,180).astype(np.uint8)
     ink[(ink>60).mean(1)>.75] = 0
     im = cv.resize(ink,None,fx=kx,fy=ky,interpolation=cv.INTER_CUBIC)
     if im.shape[0]<30 or im.shape[1]<50:
         return
-    img = cv.GaussianBlur(im,(5,5),.84)
+    return cv.GaussianBlur(im,(5,5),.84)
+
+
+@lru_cache(maxsize=1)
+def percent_template():
+    # Unlike the short x, a percentage reaches the top of the digits.
+    mark = np.zeros((11,9),np.uint8)
+    cv.line(mark,(1,9),(7,1),255)
+    cv.circle(mark,(2,2),1,255)
+    cv.circle(mark,(6,8),1,255)
+    return cv.GaussianBlur(cv.resize(mark,None,fx=2,fy=2,interpolation=cv.INTER_CUBIC),(5,5),.9)
+
+
+def percent_counter(img):
+    """Veto an apparent x only when a percent and its preceding digit fit."""
+    area = img[:,-33:]
+    _,score,_,(x,y) = cv.minMaxLoc(cv.matchTemplate(area,percent_template(),cv.TM_CCOEFF_NORMED))
+    if score<.82 or not 6<=y<=18:
+        return False
+    refs = raster_templates(False)
+    cross = cv.matchTemplate(area,refs[-1],cv.TM_CCOEFF_NORMED).max()
+    if score<cross+.05:
+        return False
+    left = img.shape[1]-33+x-18
+    ph,pw = refs[0].shape
+    patch = img[y-2:y+ph+2,max(0,left-2):left+pw+2]
+    return (patch.shape[1]>=pw and
+            any(cv.matchTemplate(patch,ref,cv.TM_CCOEFF_NORMED).max()>=.72
+                for ref in refs[:-1]))
+
+
+@lru_cache(maxsize=4)
+def blurred_counters(mail, reduced):
+    # At low DPI the resampling filter spreads a stroke into adjacent pixels.
+    return [cv.GaussianBlur(ref,(9,9),1.2 if reduced else .5)
+            for ref in raster_templates(mail)]
+
+
+def anchored_count(img, mail, size, cut=0):
+    """Verify an entire counter at its expected baseline and right margin.
+
+    A loop on a digit can match x better than the actual prefix in a small
+    attachment. Test each possible run length and require every glyph to
+    support the same alignment, including an empty leading slot in inventory.
+    """
+    if size<40 or img is None:
+        return
+    refs = [ref[cut:] for ref in blurred_counters(mail,size<65)]
+    scores = cv.matchTemplate(img,refs[-1],cv.TM_CCOEFF_NORMED)
+    matches = []
+    for length in (range(1,7) if mail else (7,)):
+        # Positions in twice the native UI resolution, including padding.
+        x0 = img.shape[1]-(30+18*length if mail else 22)
+        area = scores[7+cut:18+cut,max(0,x0-5):x0+6]
+        if not area.size or x0<5:
+            continue
+        _,anchor,_,(dx,dy) = cv.minMaxLoc(area)
+        if anchor<(.55 if mail and length>=2 else .79):
+            continue
+        x,y = x0-5+dx,7+cut+dy
+        digits = []
+        confidence = []
+        gaps = []
+        complete = False
+        for j in range(length):
+            left = x+(16+18*j if mail else -18-16*j)
+            if left<0:
+                break
+            center = img[y+3:y+18,left+5:left+13]
+            if not mail and center.max()<55:
+                complete = True
+                break
+            ph,pw = refs[0].shape
+            patch = img[y-2:y+ph+2,max(0,left-2):left+pw+2]
+            if patch.shape[0]<ph or patch.shape[1]<pw:
+                break
+            ranked = sorted((cv.matchTemplate(patch,ref,cv.TM_CCOEFF_NORMED).max(),i)
+                            for i,ref in enumerate(refs[:-1]))
+            s,d = ranked[-1]
+            gap = s-ranked[-2][0]
+            if not mail and s<.5 and center.max()<95:
+                complete = True
+                break
+            if s<.72 or gap<.04:
+                break
+            digits.append(str(d))
+            confidence.append(s)
+            gaps.append(gap)
+        else:
+            complete = mail
+        if not complete or not digits:
+            continue
+        if len(digits)==1 and (min(confidence)<.86 or min(gaps)<.1):
+            continue
+        if np.mean(confidence)<.82 or (min(confidence)<.78 and min(gaps)<.07):
+            continue
+        value = ''.join(digits if mail else reversed(digits))
+        if not value.startswith('0'):
+            matches.append(int(value))
+    if len(matches)==1:
+        return matches[0]
+
+
+def counter_fallback(tile, unit, img):
+    """Require a complete run before letting OCR read a partial number."""
+    mail = unit is None
+    size = len(tile) if mail else unit
+    value = anchored_count(img,mail,size)
+    if value or img is None:
+        return value
+    if mail:
+        # Attachment artwork can cover the ascenders. Both crops must still
+        # identify the x, the length of the run and all of its digits.
+        value = anchored_count(img,True,size,cut=6)
+        if value and value>=10 and value==anchored_count(img,True,size,cut=8):
+            return value
+    elif size<65:
+        # A reduced white stroke can acquire the tint of the underlying icon.
+        # Recover a lost leading digit only with the same marker and spacing.
+        soft = counter_pixels(tile,unit,chroma=.5)
+        if soft is not None and not percent_counter(soft):
+            value = raster_digits(soft,False) or anchored_count(soft,False,size)
+            if value and value>=10:
+                return value
+
+
+def raster_count(tile,unit=None):
+    img = counter_pixels(tile,unit)
+    if img is not None and (unit is None or not percent_counter(img)):
+        return raster_digits(img,unit is None)
+
+
+def raster_digits(img,mail):
+    """Match a pixel-aligned counter as one run at twice the UI resolution.
+    A prefix in mail and a suffix in inventory anchor the digit positions.
+    A thin 1 may leave a wide gap, so do not split at blank columns.
+    """
+    if img is None:
+        return
     refs = raster_templates(mail)
     xs = cv.matchTemplate(img,refs[-1],cv.TM_CCOEFF_NORMED)
     if mail:
@@ -1143,14 +1278,22 @@ def scaled_inventory_count(tile, unit):
 
 
 def inventory_quantity(tile,digits,unit,in_panel):
-    if in_panel:
-        # A matched short x and all its digits are stronger evidence
-        # than the OCR engine reporting a percent on a reduced image.
-        scaled = raster_count(tile,unit) or scaled_inventory_count(tile,unit)
-        if scaled:
-            return scaled, False
-        if has_durability(tile,digits,unit):
-            return 1, True
+    # The right-aligned counter survives even when a crop omits the grid.
+    img = counter_pixels(tile,unit)
+    if img is not None and percent_counter(img):
+        return 1, True
+    scaled = raster_digits(img,False)
+    if not scaled and in_panel:
+        scaled = scaled_inventory_count(tile,unit)
+    if not scaled:
+        scaled = counter_fallback(tile,unit,img)
+    if not scaled and not in_panel and 1.03*unit<tile.shape[1]*76/74<1.15*unit:
+        # With a cropped top or bottom edge the width still gives the pitch.
+        scaled = raster_count(tile,tile.shape[1]*76/74)
+    if scaled:
+        return scaled, False
+    if in_panel and has_durability(tile,digits,unit):
+        return 1, True
     outline = outline_count(tile,unit)
     if outline and outline[1]>=.83:
         return outline[0], False
@@ -1860,7 +2003,8 @@ def mail_count(tile, digits):
         narrow = mail_digits(band,soft,digits,stems_only=True)
         if narrow:
             return narrow
-    scaled = raster_count(tile) or scaled_mail_number(tile)
+    img = counter_pixels(tile,None)
+    scaled = raster_digits(img,True) or scaled_mail_number(tile) or counter_fallback(tile,None,img)
     if scaled:
         return scaled
     if mask.sum()<12 or not mask[:,-round(w*.18):].any():
@@ -1944,7 +2088,7 @@ def mail_gift(tile):
         return 'Большой подарок'
 
 
-def retry_card_title(tile, api, catalog):
+def retry_card_title(tile, api, titles, clipped):
     """Retry the title when the card crop includes space above its border."""
     h, w = tile.shape[:2]
     neutral = tile[:round(h*.56), 3:w-3].min(axis=2)
@@ -1960,8 +2104,8 @@ def retry_card_title(tile, api, catalog):
         clean = np.clip((band.astype(np.int16)-110)*3,0,255).astype(np.uint8)
         text = read(api,np.repeat(clean[:,:,None],3,axis=2))
         key = norm(COUNT.sub('',text))
-        if len(key)>=6 and key in catalog:
-            return catalog[key]
+        if len(key)>=6 and (label:=titles.full(key,clipped)):
+            return label
     return ''
 
 
@@ -2112,14 +2256,87 @@ def ocr_engines():
             engine.ClearAdaptiveClassifier()
 
 
+class TitleIndex:
+    """Keep OCR text separate from names used for prices and saved samples."""
+    # A mixed rus+eng reading is only a clue. Never fold these letters in
+    # norm(), where two distinct inventory names could become one price.
+    letters = str.maketrans('abcehkmoptxy0', 'авсенкмортхуо')
+
+    def __init__(self, names):
+        self.exact = {}
+        self.visual = {}
+        self.by_length = {}
+        for name in names:
+            key = norm(name)
+            if not key:
+                continue
+            # A catalogue placeholder with empty quotes is a category, not
+            # the complete name of every item whose title starts with it.
+            label = '' if re.search('«\\s*»', name) else name
+            for index, spelling in ((self.exact,key),(self.visual,key.translate(self.letters))):
+                if index.setdefault(spelling,label) != label:
+                    index[spelling] = ''
+        for key in self.exact:
+            self.by_length.setdefault(len(key), []).append(key)
+        self.keys = sorted(self.visual)
+        self.extended = {a for a,b in zip(self.keys,self.keys[1:]) if b.startswith(a)}
+
+    def full(self, key, clipped):
+        if len(key)<3 or (clipped and key.translate(self.letters) in self.extended):
+            return ''
+        return self.exact.get(key,'')
+
+    def resolve(self, words, candidates, clipped=False):
+        for word in words:
+            label = self.full(word,clipped)
+            if label:
+                return label, 'Название'
+        # Require one completion across the whole catalogue (including custom
+        # names) and independent icon support, even for a mixed alphabet.
+        if candidates:
+            matches = set()
+            for word in words:
+                if len(word)<6:
+                    continue
+                clue = word.translate(self.letters)
+                pos = bisect_left(self.keys,clue)
+                if pos==len(self.keys) or not self.keys[pos].startswith(clue):
+                    continue
+                if pos+1<len(self.keys) and self.keys[pos+1].startswith(clue):
+                    continue
+                key = self.keys[pos]
+                label = self.visual[key]
+                if (key==clue or len(clue)>=8) and label in candidates:
+                    matches.add(label)
+            if len(matches)==1:
+                return matches.pop(), 'Название и иконка'
+        for word in words:
+            if len(word)<6:
+                continue
+            pool = (key for size in range(len(word)-2,len(word)+3)
+                    for key in self.by_length.get(size,()))
+            closest = difflib.get_close_matches(word,pool,n=2,cutoff=.86)
+            if len(closest)!=1:
+                continue
+            key = closest[0]
+            label = self.exact[key]
+            # A length-limited fuzzy search cannot see a longer variant with
+            # a missing year or suffix. Never infer a different model number.
+            if (not label or key.translate(self.letters) in self.extended or
+                    re.findall(r'\d+',key)!=re.findall(r'\d+',word)):
+                continue
+            if candidates and label not in candidates:
+                continue
+            if clipped and not candidates:
+                continue
+            return label, 'Похожее название'
+        return '', 'Неизвестный предмет'
+
+
 @lru_cache(maxsize=2)
 def name_index(prices):
-    catalog = {norm(n):n for n in NAMES + list(prices) if norm(n)}
-    # Limit fuzzy comparisons to strings of comparable length.
-    by_length = {}
-    for key in catalog:
-        by_length.setdefault(len(key), []).append(key)
-    return catalog, by_length
+    names = NAMES + list(prices)
+    return {norm(n):n for n in names if norm(n)}, TitleIndex(names)
 
 
 def reading_order(boxes):
@@ -2137,7 +2354,7 @@ def scan(image, prices, samples, single=False, grid=None):
     im = np.asarray(image if image.mode=='RGB' else image.convert('RGB'))
     if min(im.shape[:2]) < 14:
         return []
-    catalog, by_length = name_index(tuple(prices))
+    catalog, titles = name_index(tuple(prices))
     regions = None
     panels = [] if single or grid else list(inventory_panels(im,cv.cvtColor(im,cv.COLOR_RGB2GRAY)))
     units = {box:unit for panel,unit in panels for box in panel}
@@ -2205,10 +2422,15 @@ def scan(image, prices, samples, single=False, grid=None):
             method = 'Мой образец'
             box = (x,y,w,h)
             unit = units.get(box, min(h,w*76/74))
-            if not mail and not panels and w>=90 and .88<w/h<1.08:
-                # A separately selected two-slot title card has a category divider.
+            if not mail and w>=90 and .88<w/h<1.08 and unit>.75*h:
+                # A panel consisting entirely of 2x2 cards can look like a
+                # 1x1 grid. Confirm the inferred half-pitch from the neutral
+                # category divider or a complete counter at the smaller scale.
                 rule = tile[round(h*.135):round(h*.18),w//12:-w//12]
-                if (rule.min(2)>90).mean(1).max()>.8:
+                bright = rule.min(2)>90
+                if bright.mean(1).max()>.8 and (not panels or
+                        (bright & (np.ptp(rule,axis=2)<25)).mean(1).max()>.8 or
+                        raster_count(tile,h/2)):
                     unit = h/2
             if mail:
                 # The upper corner of an attachment is artwork, not a second counter.
@@ -2263,23 +2485,26 @@ def scan(image, prices, samples, single=False, grid=None):
                     name, method = catalog[gift], 'Вид подарка и таймер'
             if not mail and (not name or not qty):
                 lines = read(api, tile, PSM.SPARSE_TEXT).splitlines()
-                qty = qty or number(' '.join(lines))
+                qty = qty or number(' '.join(line for line in lines if norm(line) not in catalog))
+                clipped = False
                 if not name and (h >= 90 or h>unit*1.65 or clipped_title):
                     # Lift neutral title text off the item artwork beneath it.
                     title_height = unit*2 if clipped_title else h
                     band = tile[round(title_height*.165):round(title_height*.31)]
                     light = band.min(axis=2).astype(np.int16)
+                    clipped = (light[:,-max(2,round(.04*w)):] > 155).any()
                     cutoff = 105 if titled and unit<65 else 145
                     title = np.clip((light-cutoff)*3+110,0,255).astype(np.uint8)
                     lines.insert(0,read(api,np.repeat(title[:,:,None],3,axis=2)))
                     if norm(lines[0]) not in catalog:
                         lines.append(read(api, tile[round(h*.15):round(h*.32)]))
-                words = [norm(COUNT.sub('', line)) for line in lines]
+                words = [norm(line) if norm(line) in catalog else norm(COUNT.sub('',line))
+                         for line in lines]
                 if not name:
-                    name = next((catalog[s] for s in words if len(s)>=3 and s in catalog), '')
+                    name = next((label for s in words if (label:=titles.full(s,clipped))), '')
                     method = 'Название'
                 if not name and (h >= 90 or h>unit*1.65):
-                    name = retry_card_title(tile, api, catalog)
+                    name = retry_card_title(tile, api, titles, clipped)
                 if not durability and not name and qty:
                     gift = gift_style(tile)
                     if gift:
@@ -2289,29 +2514,10 @@ def scan(image, prices, samples, single=False, grid=None):
                 if not name:
                     name,candidates = icon or identify_icon(tile,titled)
                     method = 'Иконка' if name else 'Неизвестный предмет'
-                if not name and titled and candidates:
-                    # Icons can be shared by unrelated names. A truncated
-                    # title can disambiguate them only when its prefix agrees
-                    # with exactly one catalogue entry, including custom names.
-                    for word in words:
-                        if len(word)<8:
-                            continue
-                        matches = [key for key in catalog if key.startswith(word)]
-                        if len(matches)==1 and catalog[matches[0]] in candidates:
-                            name,method,candidates = catalog[matches[0]], 'Название и иконка', ()
-                            break
                 if not name:
-                    for word in words:
-                        if len(word) < 6:
-                            continue
-                        pool = (key for size in range(len(word)-2,len(word)+3)
-                                for key in by_length.get(size,()))
-                        closest = difflib.get_close_matches(word, pool, n=2, cutoff=.86)
-                        if len(closest)==1 and (not candidates or catalog[closest[0]] in candidates):
-                            name = catalog[closest[0]]
-                            method = 'Похожее название'
-                            candidates = ()
-                            break
+                    name,method = titles.resolve(words,candidates,clipped)
+                    if name:
+                        candidates = ()
             if method == 'Иконка' and norm(name) == 'огромныйподарок':
                 r,g,b = tile.astype(float).transpose(2,0,1)
                 if ((r>g*1.6)&(r>b*1.45)&(r>55)).mean() < .045:

@@ -124,5 +124,42 @@ class CounterTest(unittest.TestCase):
                         tile = np.asarray(pic.resize(tuple(round(x*scale) for x in pic.size)))
                         self.assertEqual(inventory_quantity(tile,engine,len(tile),True),(qty,False))
 
+    def test_reduced_counter_alignment(self):
+        from recognition import inventory_quantity, mail_count
+        from tools.ocr_benchmark import counter
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            for mail in (False,True):
+                for qty in (2,12,5,6,56,65,80,119):
+                    with self.subTest(mail=mail,qty=qty):
+                        image = Image.new('RGB',(74,76),'#22201f')
+                        counter(image,qty,mail)
+                        tile = np.asarray(image.resize((50,51)))
+                        if mail:
+                            self.assertEqual(mail_count(tile,engine),qty)
+                        else:
+                            self.assertEqual(inventory_quantity(tile,engine,51,True),(qty,False))
+
+    def test_reduced_percent_is_not_a_stack(self):
+        from PIL import ImageDraw
+        from recognition import inventory_quantity, raster_count
+        from tools.ocr_benchmark import counter
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            for value in (5,15,16,94,100):
+                image = Image.new('RGB',(74,76),'#22201f')
+                counter(image,value,False)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((64,5,73,23),fill='#22201f')
+                self.assertIsNone(raster_count(np.asarray(image.resize((50,51))),51))
+                draw.line((64,15,70,7),'white')
+                draw.ellipse((64,7,66,9),outline='white')
+                draw.ellipse((68,13,70,15),outline='white')
+                tile = np.asarray(image.resize((50,51)))
+                with self.subTest(value=value):
+                    self.assertIsNone(raster_count(tile,51))
+                    self.assertEqual(inventory_quantity(tile,engine,51,True),(1,True))
+
+
 if __name__ == '__main__':
     unittest.main()
