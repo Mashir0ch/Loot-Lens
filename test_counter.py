@@ -71,6 +71,58 @@ class CounterTest(unittest.TestCase):
                 patch('recognition.count',return_value=16):
             self.assertEqual(inventory_quantity(tile,None,76,False),(16,False))
 
+    def test_small_antialiased_stack(self):
+        from PIL import ImageDraw
+        from recognition import scaled_inventory_count
+        # Draw at 4x with independent stroke coordinates. The multiplication
+        # sign shares the baseline but is shorter than the two digits.
+        image = Image.new('RGB',(148*4,76*4),'#222121')
+        pen = ImageDraw.Draw(image)
+        def stroke(coords):
+            pen.line([(x+4*123,y+4*7) for x,y in coords],fill='#dddddd',width=4)
+        stroke([(0,8),(0,3),(3,0),(20,0),(23,3),(23,13),(20,16),(10,16),
+                (20,16),(23,19),(23,29),(20,32),(3,32),(0,29),(0,24)])
+        stroke([(52,32),(52,0),(32,22),(55,22)])
+        self.assertIsNone(scaled_inventory_count(np.asarray(image),304))
+        stroke([(66,9),(83,32)])
+        stroke([(83,9),(66,32)])
+        for factor in (.75,1,1.25,1.5,2):
+            with self.subTest(factor=factor):
+                tile = np.asarray(image.resize((round(148*factor),round(76*factor))))
+                self.assertEqual(scaled_inventory_count(tile,len(tile)),34)
+
+    def test_percent_rechecked_on_a_small_card(self):
+        from unittest.mock import Mock, patch
+        from recognition import has_durability
+        tile = np.full((51,99,3),32,np.uint8)
+        tile[4:11,80:96] = 195
+        digits = Mock()
+        for retry,expected in [('13x',False),('13%',True),('',True)]:
+            digits.MeanTextConf.side_effect = [80,94]
+            with self.subTest(retry=retry), patch('recognition.read',side_effect=['13%',retry]):
+                self.assertEqual(has_durability(tile,digits,51),expected)
+
+    def test_pixel_aligned_five_and_six(self):
+        from PIL import ImageDraw
+        from recognition import inventory_quantity
+        # The lower-left gap distinguishes a 5 from a 6 at this size.
+        paths = {
+            '5': [(6,0),(0,0),(0,4),(5,4),(6,5),(6,7),(5,8),(1,8),(0,7)],
+            '6': [(6,1),(5,0),(1,0),(0,1),(0,7),(1,8),(5,8),(6,7),(6,5),(5,4),(0,4)],
+        }
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            for qty in (5,6,56,65):
+                pic = Image.new('RGB',(74,76),'#222121')
+                draw = ImageDraw.Draw(pic)
+                draw.line((64,9,69,15),'white')
+                draw.line((69,9,64,15),'white')
+                for i,d in enumerate(reversed(str(qty))):
+                    draw.line([(55-8*i+x,7+y) for x,y in paths[d]],'#eeeeee')
+                for scale in (.67,.8,1,1.25,1.5,2):
+                    with self.subTest(qty=qty,scale=scale):
+                        tile = np.asarray(pic.resize(tuple(round(x*scale) for x in pic.size)))
+                        self.assertEqual(inventory_quantity(tile,engine,len(tile),True),(qty,False))
 
 if __name__ == '__main__':
     unittest.main()

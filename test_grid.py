@@ -125,6 +125,100 @@ class InventoryGridTest(unittest.TestCase):
         samples.append(('B',74/76,signature(source),source))
         self.assertIsNone(similar(shifted,samples))
 
+    def test_inventory_selection_with_partial_dividers(self):
+        from PIL import Image
+        from recognition import cv, inventory_panels, reading_order
+
+        # Rows can contain a mix of 1x1, 2x1, and 2x2 cards. The final
+        # tall card of the sparse grid extends below the selection.
+        layouts = [
+            (7,3,[(0,0,2,2),(2,0,1,1),(3,0,2,1),(5,0,2,1),(2,1,2,2)]),
+            (8,3.55,[(0,0,2,2),(5,0,2,1),(4,1,2,1),(4,2,2,2)]),
+            (6,2,[(0,0,2,2),(2,0,2,1),(4,0,2,2),(2,1,2,1)]),
+            (6,1,[(0,0,2,1),(2,0,2,1),(4,0,2,1)]),
+        ]
+        for cols,rows,items in layouts:
+            a = np.full((76*4+16,74*cols+16,3),48,np.uint8)
+            for x in range(8,74*cols+9,74):
+                a[8:,x] = 0
+            for y in range(8,len(a),76):
+                a[y,8:-7] = 0
+            expected = []
+            for col,row,cells,lines in items:
+                x,y,w,h = 8+col*74,8+row*76,cells*74,lines*76
+                a[y+1:y+h,x+1:x+w] = 33
+                a[y+20:y+h-12,x+16:x+w-16] = (120,85,58)
+                a[y+7:y+16,x+w-23:x+w-5] = 206
+                a[y+h-1,x+4:x+w-4] = 178
+                if lines==2:
+                    a[y+23,x+7:x+w-7] = 132
+                expected.append((x,y,w,min(h,round(76*rows)+8-y)))
+            for trim in (0,9):
+                bottom = round(76*rows)+16-trim if rows%1==0 else round(76*rows)+8
+                pic = Image.fromarray(a[trim:bottom,trim:len(a[0])-trim])
+                for scale in (.75,1,1.5):
+                    with self.subTest(rows=rows,trim=trim,scale=scale):
+                        im = np.asarray(pic.resize(tuple(round(x*scale) for x in pic.size)))
+                        panels = inventory_panels(im,cv.cvtColor(im,cv.COLOR_RGB2GRAY))
+                        found = reading_order([b for panel,_ in panels for b in panel])
+                        target = (np.array(expected)-[trim,trim,0,0])*scale
+                        np.testing.assert_allclose(found,target,atol=4)
+
+    def test_two_wide_stacks_beside_tall_cards(self):
+        from PIL import Image
+        from recognition import cv, inventory_panels, reading_order
+        a = np.full((188,612,3),50,np.uint8)
+        expected = [(11,8,148,152),(159,8,148,152),(307,8,148,152),
+                    (455,8,148,76),(455,84,148,76)]
+        for x,y,w,h in expected:
+            a[y:y+h,x:x+w] = 33
+            a[y:,x] = a[y:,x+w] = 0
+            a[y,x:x+w] = 0
+            a[y+h-1,x+4:x+w-4] = 187
+            a[y+6:y+16,x+w-23:x+w-5] = 220
+            a[y+h//4:y+3*h//4,x+30:x+w-30] = (122,85,58)
+            if h>76:
+                a[y+23,x+6:x+w-8] = 153
+        for scale in (.67,.8,1,1.25,1.5,2):
+            with self.subTest(scale=scale):
+                pic = Image.fromarray(a).resize(tuple(round(k*scale) for k in a.shape[1::-1]))
+                im = np.asarray(pic)
+                panels = list(inventory_panels(im,cv.cvtColor(im,cv.COLOR_RGB2GRAY)))
+                found = reading_order([b for panel,_ in panels for b in panel])
+                np.testing.assert_allclose(found,np.array(expected)*scale,atol=3)
+                self.assertAlmostEqual(panels[0][1],76*scale,delta=2)
+
+    def test_catalogue_proportions_and_aliases(self):
+        from PIL import Image
+        from recognition import icon_index, identify_icon
+        names,icons,_ = icon_index()
+        for name,size in [('Баллон с пропаном',(23,46)),('Ящик кустарных гранат',(46,23)),
+                          ('Штурмовой ПНВ',(46,46))]:
+            tile = Image.new('RGB',(74,76),'#222121')
+            art = Image.fromarray(icons[names.index(name)]).resize(size)
+            tile.paste(art,((74-art.width)//2,(76-art.height)//2))
+            for scale in (.67,.8,1,1.5,2):
+                with self.subTest(name=name,scale=scale):
+                    im = tile.resize(tuple(round(k*scale) for k in tile.size))
+                    answer,choices = identify_icon(np.asarray(im),mail=True)
+                    if name=='Штурмовой ПНВ':
+                        self.assertFalse(answer)
+                        self.assertTrue({name,'ПНВ О1М','Сломанный ПНВ'} <= set(choices))
+                        self.assertGreater(len(choices),5)
+                    else:
+                        self.assertEqual(answer,name)
+
+    def test_extra_suggestions_cannot_set_a_price(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76,74,3),np.uint8)
+        # A cropped central patch may look certain despite ambiguous artwork.
+        with patch('recognition.icon_scores',return_value={}), \
+                patch('recognition.registered_icons',return_value={'A':.88,'B':.877}), \
+                patch('recognition.central_icon_scores',return_value={'C':.999}):
+            name,choices = identify_icon(tile)
+            self.assertFalse(name)
+            self.assertEqual(set(choices),{'A','B','C'})
 
 if __name__ == '__main__':
     unittest.main()

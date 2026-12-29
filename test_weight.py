@@ -48,3 +48,14 @@ class GiftWeightTest(unittest.TestCase):
             with self.subTest(raw=raw), patch('recognition.read',
                     side_effect=[f'{kg} кг',str(kg),raw,raw]*2):
                 self.assertEqual(gift_quantity(tile,None,None,counter=counter),expected)
+
+    def test_gift_needs_more_than_colour(self):
+        from recognition import cv, timed_gift_shape
+        tile = np.full((76,148,3),33,np.uint8)
+        tile[20:53,24:124] = (70,111,113)
+        gift = 'обычныйподарок'
+        self.assertFalse(timed_gift_shape(tile,gift))
+        cv.circle(tile,(136,64),6,(161,195,220),2)
+        self.assertFalse(timed_gift_shape(tile,gift))
+        tile[12:22,61:65] = (160,128,40)
+        self.assertTrue(timed_gift_shape(tile,gift))

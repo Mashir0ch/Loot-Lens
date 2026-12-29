@@ -56,3 +56,31 @@ class AttachmentsTest(unittest.TestCase):
             with self.subTest(scale=scale):
                 pic = image.resize(tuple(round(x*scale) for x in image.size))
                 self.assertEqual([(s.name,s.qty) for s in scan(pic,{},[])],expected)
+
+    def test_single_wrapped_attachment(self):
+        from recognition import scan
+        image = Image.new("RGB",(405,180),"#111010")
+        for (x,y),qty in zip([(8,6),(87,6),(166,6),(8,87)],(16,11,4,28)):
+            image.paste(sample(qty),(x,y))
+        # A detached square elsewhere in the UI is not a continuation.
+        image.paste(sample(41),(310,94))
+        for scale in (.8,1,1.5):
+            with self.subTest(scale=scale):
+                pic = image.resize(tuple(round(x*scale) for x in image.size))
+                self.assertEqual([s.qty for s in scan(pic,{},[])],[16,11,4,28])
+
+    def test_mixed_mail_uses_catalogue_before_colour(self):
+        from recognition import icon_index, scan
+        names,icons,_ = icon_index()
+        sheet = Image.new('RGB',(405,92),'#111010')
+        items = [('Военная аптечка',12),('Медь',2),('Латунь',6),
+                 ('Охотничья пуля 12 калибра',11),('Антирад Б-191',4)]
+        for j,(name,qty) in enumerate(items):
+            tile = sample(qty)
+            art = Image.fromarray(icons[names.index(name)]).resize((44,44))
+            tile.paste(art,(15,13))
+            sheet.paste(tile,(8+79*j,8))
+        for scale in (.67,.8,1,1.25,1.5,2):
+            with self.subTest(scale=scale):
+                image = sheet.resize(tuple(round(k*scale) for k in sheet.size))
+                self.assertEqual([(s.name,s.qty) for s in scan(image,{},[])],items)
