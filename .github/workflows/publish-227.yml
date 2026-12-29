@@ -110,9 +110,15 @@ jobs:
               Select-Object -First 1
           } until ($app -or (Get-Date) -gt $limit)
           if (-not $app) { throw 'The updated desktop did not open' }
+          # Get-Process discovers a child of cmd.exe. Open its handle while
+          # it is alive so the exit code stays available after WM_CLOSE.
+          $handle = $app.Handle
+          if ($handle -eq [IntPtr]::Zero -or -not $app.WaitForInputIdle(15000)) { throw 'Desktop unresponsive' }
           Write-Host "Verified Start.cmd -> $($app.MainWindowTitle)"
           if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(20000)) { throw 'Window did not close' }
-          if ($app.ExitCode -ne 0) { throw 'Application error on exit' }
+          $status = $app.ExitCode
+          Write-Host "PoligonLoot process exit code [$status]"
+          if ($null -eq $status -or $status -ne 0) { throw "Application exit code [$status]" }
       - name: Publish verified archives
         shell: bash
         env:
