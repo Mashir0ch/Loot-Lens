@@ -55,3 +55,85 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(original.size,(1800,1200))
         self.assertIn('Лимит',self.app.report_error(HTTPError('',429,'',{},None)))
         self.assertIn('вовремя',self.app.report_error(URLError(TimeoutError())))
+
+    def test_report_post_verified_and_does_not_follow_redirects(self):
+        import base64, io, json, ssl
+        from email.message import Message
+        from urllib.error import HTTPError
+        from urllib.request import HTTPSHandler, addinfourl
+        from updater import VERSION
+        picture = Image.new('RGB',(64,80),'blue')
+        seen = []
+        def respond(handler, request):
+            self.assertTrue(handler._context.check_hostname)
+            self.assertEqual(handler._context.verify_mode,ssl.CERT_REQUIRED)
+            self.assertEqual(request.get_method(),'POST')
+            self.assertEqual(request.selector,'/report')
+            self.assertEqual(request.get_header('User-agent'),'PoligonLoot/'+VERSION)
+            self.assertEqual(request.get_header('Content-type'),'application/json')
+            self.assertEqual(request.get_header('Accept'),'application/json')
+            self.assertEqual(int(request.get_header('Content-length')),len(request.data))
+            seen.append(json.loads(request.data))
+            headers = Message()
+            headers['Location'] = 'https://other.invalid/report'
+            response = addinfourl(io.BytesIO(body),headers,request.full_url,status)
+            response.msg = 'test'
+            return response
+        with patch('urllib.request.getproxies',return_value={}), \
+                patch.object(HTTPSHandler,'https_open',respond), \
+                patch.object(self.app,'REPORT_URL','https://example.invalid/report'):
+            body,status = b'{"number":12}',200
+            self.assertEqual(self.app.save_feedback(picture,[],{},remote=True),12)
+            self.assertEqual(seen[0]['version'],VERSION)
+            for field in ('selection','result'):
+                with Image.open(io.BytesIO(base64.b64decode(seen[0][field]))) as img:
+                    img.verify()
+            body,status = b'{"number":true}',200
+            with self.assertRaises(ValueError):
+                self.app.post_report(seen[0])
+            for status in (302,307,403):
+                with self.assertRaises(HTTPError) as caught:
+                    self.app.post_report(seen[0])
+                self.assertEqual(caught.exception.code,status)
+                caught.exception.close()
+            self.assertEqual(len(seen),5)
+
+    def test_report_error_diagnostics_do_not_reveal_credentials(self):
+        import socket, ssl
+        from urllib.error import HTTPError, URLError
+        cert = ssl.SSLCertVerificationError(1,'private')
+        cert.verify_code = 20
+        checks = [(cert,'код 20'),(ssl.SSLEOFError(8,'private'),'оборвалось'),
+                  (socket.gaierror(-2,'private'),'DNS'),(ConnectionResetError('private'),'мог дойти'),
+                  (OSError('Tunnel connection failed: 407 private'),'407')]
+        with patch('urllib.request.getproxies',return_value={'https':'https://private@proxy.invalid'}):
+            for exc,expected in checks:
+                message = self.app.report_error(URLError(exc))
+                self.assertIn(expected,message)
+                self.assertNotIn('private',message)
+            self.assertIn('прокси',self.app.report_error(cert))
+            for code in (403,407):
+                error = self.app.report_error(HTTPError('',code,'private',{},None))
+                self.assertIn(str(code),error)
+                self.assertNotIn('TLS',error)
+
+    def test_report_backup_is_single_and_stale_result_cannot_replace_status(self):
+        from unittest.mock import Mock
+        app = self.app.App.__new__(self.app.App)
+        app.image = Image.new('RGB',(80,64),'green')
+        app.question = Mock()
+        app.question.__getitem__ = Mock(return_value='Отправляю…')
+        app.root = Mock()
+        old, current = object(),object()
+        previous = (app.image.copy(),[],{})
+        app.pending_reports = {old:previous,current:(app.image,[],{})}
+        with patch.object(self.app.messagebox,'askyesno',return_value=True) as prompt, \
+                patch.object(self.app,'save_feedback') as save:
+            app.finish_report(old,None,'Ошибка')
+            app.finish_report(old,None,'Ошибка')
+            save.assert_called_once_with(*previous)
+            prompt.assert_called_once()
+            app.question.config.assert_not_called()
+            app.finish_report(current,42,'')
+            app.question.config.assert_called_once_with(text='Отчёт #42')
+            self.assertFalse(app.pending_reports)

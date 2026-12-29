@@ -306,11 +306,45 @@ def report_png(image):
             clean = clean.resize(tuple(max(1,int(n*factor)) for n in clean.size))
 
 
+def post_report(data):
+    """One verified POST. Never forward a screenshot to a redirect target."""
+    import json, ssl
+    from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHandler
+    from updater import VERSION
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    if not REPORT_URL.startswith('https://'):
+        raise ValueError('HTTPS required')
+    payload = json.dumps(data,separators=(',',':')).encode('utf-8')
+    request = Request(REPORT_URL,payload,method='POST',headers={
+        'Content-Type':'application/json', 'Content-Length':str(len(payload)),
+        'Accept':'application/json', 'User-Agent':'PoligonLoot/'+VERSION})
+    # The default context loads the Windows ROOT and CA stores. Retain
+    # urllib's system proxy handling, including the proxy bypass list.
+    opener = build_opener(HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
+    with opener.open(request,timeout=45) as response:
+        reply = json.loads(response.read(1024))
+        number = reply.get('number') if isinstance(reply,dict) else None
+        if type(number) is not int or number < 1:
+            raise ValueError('No report number')
+        return number
+
+
 def report_error(exc):
+    """Do not expose proxy credentials, file names, server bodies or certificate data."""
     import ssl, socket
     from urllib.error import HTTPError, URLError
+    from urllib.request import getproxies
+
     if isinstance(exc,HTTPError):
-        return {429:'Лимит отправок. Подожди минуту.',
+        if 300<=exc.code<400:
+            return f'Сервер перенаправил запрос (HTTP {exc.code}). Снимки дальше не отправлены.'
+        return {403:'Доступ к отправке отчёта запрещён (HTTP 403).',
+                407:'Прокси требует авторизации (HTTP 407).',
+                429:'Лимит отправок. Подожди минуту.',
                 413:'Сервер отклонил размер снимка.',
                 502:'Сбой при записи отчёта в GitHub.',
                 503:'Сервис отчётов временно недоступен.'}.get(exc.code,f'Сервер вернул HTTP {exc.code}.')
@@ -318,11 +352,37 @@ def report_error(exc):
     if isinstance(reason,TimeoutError):
         return 'Сервер не ответил вовремя. Отчёт мог дойти.'
     if isinstance(reason,ssl.SSLError):
-        return 'Ошибка защищённого соединения (TLS).'
+        try:
+            hint = ' Для HTTPS настроен прокси.' if getproxies().get('https') else ''
+        except OSError:
+            hint = ''
+        if isinstance(reason,ssl.SSLCertVerificationError):
+            code = getattr(reason,'verify_code',None)
+            marker = f' (TLS, код {code})' if type(code) is int else ' (TLS)'
+            check = {9:'Проверь дату и время.',10:'Проверь дату и время.',
+                     62:'Имя сервера не совпадает с сертификатом.'}.get(
+                         code,'Проверь доверенные сертификаты Windows.')
+            return 'Не удалось проверить сертификат'+marker+'. '+check+hint
+        cause = getattr(reason,'reason',None)
+        if isinstance(reason,(ssl.SSLEOFError,ssl.SSLZeroReturnError)) or cause=='UNEXPECTED_EOF_WHILE_READING':
+            return 'Соединение TLS оборвалось до подтверждения. Отчёт мог дойти.'+hint
+        detail = {'WRONG_VERSION_NUMBER':'Неверная версия протокола TLS.',
+                  'TLSV1_ALERT_PROTOCOL_VERSION':'Сервер отклонил версию TLS.',
+                  'SSLV3_ALERT_HANDSHAKE_FAILURE':'Не удалось согласовать параметры TLS.',
+                  'TLSV1_ALERT_INTERNAL_ERROR':'Получено сообщение о внутренней ошибке TLS.'}
+        code = getattr(reason,'errno',None)
+        marker = f' (код {code})' if type(code) is int else ''
+        return detail.get(cause,'Ошибка TLS'+marker+'. Номер отчёта не получен.')+hint
     if isinstance(reason,socket.gaierror):
         return 'Не найден адрес сервера (DNS).'
+    if isinstance(reason,OSError) and str(reason).startswith('Tunnel connection failed: 407'):
+        return 'Прокси требует авторизации (HTTP 407).'
+    if isinstance(reason,(ConnectionResetError,ConnectionAbortedError,BrokenPipeError)):
+        return 'Соединение прервано до подтверждения. Отчёт мог дойти.'
     if isinstance(exc,(URLError,ConnectionError)):
         return 'Нет соединения с сервером отчётов.'
+    if isinstance(reason,ValueError):
+        return 'Нет номера отчёта в ответе. Отчёт мог дойти.'
     return f'Отправка не подтверждена ({type(exc).__name__}).'
 
 
@@ -373,17 +433,8 @@ def save_feedback(original, rows, totals, remote=False):
         draw.text((1096,report.height-128+38*i),title+'    '+amount(cents)+' ₽',
                   font=font,fill=INK if discount else ACCENT,anchor='rt')
     if remote:
-        import json
-        from urllib.request import Request, urlopen
         from updater import VERSION
-
-        data = dict(version=VERSION,selection=report_png(original),result=report_png(report))
-        request = Request(REPORT_URL,json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'PoligonLoot/'+VERSION})
-        with urlopen(request,timeout=45) as response:
-            number = json.loads(response.read(1024))['number']
-            if type(number) is not int or number < 1:
-                raise ValueError
-            return number
+        return post_report(dict(version=VERSION,selection=report_png(original),result=report_png(report)))
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         path = Path(temp)
         original.save(path/'1-Выделение.png')
@@ -396,6 +447,8 @@ class App:
         self.root = root
         self.events = queue.Queue()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='PoligonOCR')
+        # A slow upload must not queue new scans behind its network timeout.
+        self.uploads = ThreadPoolExecutor(max_workers=1, thread_name_prefix='PoligonReport')
         self.pending = None
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.keys = Shortcuts(self.events)
@@ -478,6 +531,7 @@ class App:
         footer.pack(side='bottom',fill='x',padx=18,pady=6)
         footer.columnconfigure(0,weight=1)
         self.review = None
+        self.pending_reports = {}
         self.feedback = tk.Frame(footer,bg=BG)
         self.feedback.grid(row=0,column=1,sticky='e')
         self.question = label(self.feedback,'Всё верно?',10)
@@ -542,6 +596,7 @@ class App:
 
     def close(self):
         self.executor.shutdown(wait=False, cancel_futures=True)
+        self.uploads.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
     def more_menu(self):
@@ -933,6 +988,14 @@ class App:
                 messagebox.showerror('Открытие',str(exc))
 
     def ask_feedback(self):
+        # Repeat can rescan the same image before the upload completes.
+        if any(review[0] is self.image for review in self.pending_reports.values()):
+            self.review = None
+            self.yes.pack_forget()
+            self.no.pack_forget()
+            self.question.config(text='Отправляю…',fg=INK)
+            self.feedback.grid()
+            return
         rows = []
         for parent in self.table.get_children():
             for ident in (parent, *self.table.get_children(parent)):
@@ -946,7 +1009,8 @@ class App:
         self.feedback.grid()
 
     def rate(self, positive):
-        if self.review is None:
+        review = self.review
+        if review is None:
             return
         if not positive and REPORT_URL:
             consent = catalog.DIRECTORY/'share-reports.flag'
@@ -957,7 +1021,7 @@ class App:
                     'На снимке могут быть ники. Будут указаны версия и время.\n\n'
                     'Да — отправлять этот и следующие отчёты. Нет — сохранить этот локально. '
                     'Отмена — пропустить. Отключить можно в меню «Ещё».',parent=self.root)
-                if choice is None:
+                if choice is None or self.review is not review:
                     return
                 if choice:
                     try:
@@ -967,7 +1031,8 @@ class App:
             else:
                 choice = True
             if choice:
-                review = self.review
+                token = object()
+                self.pending_reports[token] = review
                 self.yes.pack_forget()
                 self.no.pack_forget()
                 self.question.config(text='Отправляю…')
@@ -979,8 +1044,8 @@ class App:
                     except Exception as exc:
                         result = None
                         error = report_error(exc)
-                    self.events.put(('report',(review,result,error)))
-                self.executor.submit(upload)
+                    self.events.put(('report',(token,result,error)))
+                self.uploads.submit(upload)
                 return
         if positive:
             self.feedback.grid_remove()
@@ -994,6 +1059,25 @@ class App:
             self.no.pack_forget()
             self.question.config(text='Сохранено в «Скрины»',fg=ACCENT)
         self.review = None
+
+    def finish_report(self, token, number, error):
+        review = self.pending_reports.pop(token,None)
+        if review is None:
+            return
+        status = f'Отчёт #{number}' if number else 'Нет подтверждения'
+        if not number and messagebox.askyesno('Отчёт',error+'\n\nПовторной отправки не будет. '
+                'Сохранить обе картинки в «Скрины»?',parent=self.root):
+            while True:
+                try:
+                    save_feedback(*review)
+                    status = 'Сохранено в «Скрины»'
+                    break
+                except Exception as exc:
+                    if not messagebox.askretrycancel('Не удалось сохранить снимки',str(exc),parent=self.root):
+                        status = 'Не сохранено'
+                        break
+        if review[0] is self.image and self.question['text']=='Отправляю…':
+            self.question.config(text=status)
 
     def repeat(self):
         if self.image is not None:
@@ -1041,15 +1125,7 @@ class App:
                         else:
                             self.capture(kind == 'teach')
                 elif kind == 'report':
-                    review,number,error = data
-                    if not number:
-                        if messagebox.askyesno('Отчёт',error+'\nСохранить в «Скрины»?'):
-                            try:
-                                save_feedback(*review)
-                            except Exception as exc:
-                                messagebox.showerror('Отчёт',str(exc))
-                    if review[0] is self.image and self.question['text']=='Отправляю…':
-                        self.question.config(text=f'Отчёт #{number}' if number else 'Нет подтверждения')
+                    self.finish_report(*data)
                 elif kind == 'keys':
                     self.update_keys(data)
                 elif data[0] == self.version:

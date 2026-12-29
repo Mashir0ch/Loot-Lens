@@ -49,6 +49,59 @@ def check(app_root):
                         if getattr(stack, key) != value:
                             raise AssertionError((key, value, getattr(stack, key)))
                 print(root.title(), action.__name__, [s.qty for s in app.stacks])
+        # Never send the fixture or create a real issue. Exercise the actual
+        # feedback button, thread, event queue and local backup with a blank image.
+        import ssl
+        from threading import Event
+        started, release = Event(), Event()
+        def slow_report(data):
+            started.set()
+            release.wait(20)
+            raise ssl.SSLEOFError(8,'test')
+        with tempfile.TemporaryDirectory(prefix='loot-feedback-') as output, \
+                patch.object(desktop,'__file__',str(Path(output)/'desktop.py')), \
+                patch.object(desktop,'REPORT_URL','https://example.invalid/report'), \
+                patch.object(desktop,'post_report',side_effect=slow_report) as send, \
+                patch.object(desktop.messagebox,'askyesnocancel',side_effect=[None,True]), \
+                patch.object(desktop.messagebox,'askyesno',return_value=True) as backup, \
+                patch.object(desktop.messagebox,'askretrycancel',side_effect=AssertionError):
+            app.image = Image.new('RGB',(120,84),'green')
+            app.stacks.clear()
+            app.refresh()
+            app.ask_feedback()
+            app.no.invoke()
+            send.assert_not_called()
+            app.no.invoke()
+            try:
+                if not started.wait(10):
+                    raise AssertionError('Upload not started')
+                app.repeat()
+                end = time.monotonic()+10
+                while app.reading and time.monotonic()<end and not errors:
+                    root.update()
+                    time.sleep(.01)
+                if app.reading or not app.pending_reports:
+                    raise AssertionError('Report blocked scan or finished unexpectedly')
+                app.no.invoke()
+            finally:
+                release.set()
+            end = time.monotonic()+30
+            while app.pending_reports and time.monotonic()<end and not errors:
+                root.update()
+                time.sleep(.01)
+            if errors:
+                raise errors[0]
+            send.assert_called_once()
+            backup.assert_called_once()
+            if 'TLS' not in backup.call_args.args[1] or app.question['text']!='Сохранено в «Скрины»':
+                raise AssertionError(app.question['text'])
+            folder, = (Path(output)/'Скрины').iterdir()
+            if sorted(p.name for p in folder.iterdir())!=['1-Выделение.png','2-Результат.png']:
+                raise AssertionError('Missing or duplicate report files')
+            with Image.open(folder/'1-Выделение.png') as image:
+                if image.convert('RGB').tobytes()!=app.image.tobytes():
+                    raise AssertionError('Wrong selection')
+            print('Verified report consent, concurrent rescan, single TLS failure and two local files')
     finally:
         app.close()
         catalog.db.close()
