@@ -180,6 +180,53 @@ def overlay(data, indices):
                            ms=round(ms,3))
 
 
+def resampled_cards(data, indices, limit):
+    """Random multi-digit counters with fractional crop offsets and different filters."""
+    split = data.split[indices[0]]
+    rng = random.Random(87892234 if split=='dev' else 98761234)
+    probes = (2,5,6,8,12,16,18,21,51,55,56,60,65,66,68,75,80,85,88,110,119,
+              180,228,405,560,888,1024)
+    scales = (.66,.67,.69,.72,.75,.8,.84,.875,1,1.125,1.375,1.5,1.75,2)
+    filters = (Image.Resampling.BICUBIC,Image.Resampling.BICUBIC,
+               Image.Resampling.BILINEAR,Image.Resampling.LANCZOS)
+    for serial in range(limit):
+        i = rng.choice(indices)
+        art = data.artwork(i)
+        q = rng.choice(probes) if serial%2==0 else rng.randint(1,9999 if serial%7==0 else 999)
+        scale = rng.choice(scales)
+        bg = rng.randint(24,56)
+        method = rng.choice(filters)
+        pad = rng.randint(0,10)
+        for mail in (False,True):
+            tile = Image.new('RGB',(74,76),(bg+1,bg,bg-1))
+            size = rng.randint(38,56) if mail else rng.randint(60,79)
+            sprite = art.resize((size,size))
+            pos = ((74-size)//2+rng.randint(-3,3),(76-size)//2+rng.randint(-3,3))
+            tile.paste(sprite,pos,sprite.getchannel('A'))
+            counter(tile,q,mail)
+            # The UI is scaled before the user selects a card. Even with
+            # identical pitch this changes the subpixel phase of the text.
+            canvas = Image.new('RGB',(74+2*pad,76+2*pad),(22,22,22))
+            canvas.paste(tile,(pad,pad))
+            scaled = canvas.resize(tuple(round(s*scale) for s in canvas.size),method)
+            edge = round(pad*scale)
+            crop = scaled.crop((edge,edge,scaled.width-edge,scaled.height-edge))
+            yield np.asarray(crop),dict(i=i,split=split,serial=serial,expected=q,dpi=scale,
+                                        pad=pad,resample=method.name,view='mail' if mail else 'inventory')
+
+
+def resampled(data, indices, limit):
+    with rec.ocr_engines() as (_,digits):
+        digits.SetVariable('tessedit_char_whitelist','0123456789xX')
+        for tile,meta in resampled_cards(data,indices,limit):
+            start = time.perf_counter()
+            qty = (rec.mail_count(tile,digits) if meta['view']=='mail' else
+                   rec.inventory_quantity(tile,digits,len(tile),True)[0])
+            ms = (time.perf_counter()-start)*1000
+            yield dict(**meta,answer=qty,ms=round(ms,3),
+                       outcome='correct' if qty==meta['expected'] else 'wrong' if qty else 'miss')
+
+
 def scene(data, ids, view, serial, font=None):
     """One labelled screenshot. Its DPI and crop variants stay in the same split."""
     rng = random.Random(digest(f'scene-v1/{serial}/{view}'))
@@ -368,7 +415,7 @@ def scan_stats(row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', choices=['icons','stress','inventory','mail','titles',
-                                         'counts','overlay','negatives'])
+                                         'counts','overlay','negatives','resampled'])
     parser.add_argument('--split', choices=['dev','holdout','all'], default='dev')
     parser.add_argument('--source', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path)
@@ -379,7 +426,7 @@ def main():
         parser.error('--limit must be positive')
     if args.suite=='titles' and not args.font:
         parser.error('titles requires --font')
-    if args.suite in ('inventory','mail','titles') and args.split=='all':
+    if args.suite in ('inventory','mail','titles','resampled') and args.split=='all':
         parser.error('run each split separately to keep screenshots independent')
     rec.cv.setNumThreads(1)
     if args.suite=='counts':
@@ -389,6 +436,8 @@ def main():
         indices = [i for i,split in enumerate(data.split) if args.split in (split,'all')]
         if args.suite=='negatives':
             rows = negatives(data,indices,args.limit or 400)
+        elif args.suite=='resampled':
+            rows = resampled(data,indices,args.limit or 1400)
         elif args.suite in ('icons','stress','overlay'):
             indices.sort(key=lambda i:digest(f'order-v1/{i}'))
             indices = indices[:args.limit]
