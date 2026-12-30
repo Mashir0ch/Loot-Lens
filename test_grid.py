@@ -73,6 +73,31 @@ class InventoryGridTest(unittest.TestCase):
         self.assertEqual(log,[('item',32),('qty',32),('item',52),('qty',52)])
         self.assertEqual([(s.name,s.qty) for s in stacks],[('Медь',27),('Латунь',47)])
 
+    def test_mixed_row_faded_ends_need_content_and_both_locks(self):
+        from recognition import mixed_card_row
+        gray = np.full((144,504),35,np.uint8)
+        for i,bottom in enumerate((130,68,68,130)):
+            left = 12 + 120*i
+            gray[bottom-1,left+4:left+117] = 130
+            gray[23:52,left+28:left+85] = 105
+        # A faint continuation over a slightly lighter background is
+        # visible but no longer survives the strong horizontal opening.
+        gray[63:70,256:271] = 46
+        gray[67,256:271] = 60
+        for x in (162,222,282,342):
+            self.assertIsNone(mixed_card_row(gray))
+            gray[92:98,x-4:x+4] = 95
+            gray[98:107,x-6:x+6] = 110
+        boxes,_ = mixed_card_row(gray)
+        self.assertEqual(boxes,[(12,7,120,123),(132,7,120,61),
+                                (252,7,120,61),(372,7,120,123)])
+        for left in (12,132,252,372):
+            empty = gray.copy()
+            empty[23:52,left+28:left+85] = 35
+            self.assertIsNone(mixed_card_row(empty))
+        gray[67,256:271] = 46
+        self.assertIsNone(mixed_card_row(gray))
+
     def test_mixed_row_requires_locks_under_every_short_card(self):
         from recognition import mixed_card_row
         gray = np.full((144, 504), 35, np.uint8)

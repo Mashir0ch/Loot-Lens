@@ -486,6 +486,33 @@ def mixed_card_row(gray):
                   if .63*h<=width<=h and height<=5 and y>.32*h)
     if not 3<=len(bars)<=16:
         return
+    row = fit_mixed_bars(gray,bars)
+    if row:
+        return row
+    # Downsampling can fade the ends of a lower-contrast short bar.
+    # Extend only existing strong runs, with tall bars anchoring both sides.
+    bottom = max(end for _,end,_ in bars)
+    if bars[0][1]!=bottom or bars[-1][1]!=bottom:
+        return
+    restored = []
+    for centre,end,width in bars:
+        if end<bottom-.25*h:
+            left = int(centre-(width-1)/2)
+            right = left+width
+            band = gray[end-1]
+            contrast = bright[end-1]
+            while left>0 and band[left-1]>55 and contrast[left-1]>10:
+                left -= 1
+            while right<w and band[right]>55 and contrast[right]>10:
+                right += 1
+            centre,width = (left+right-1)/2,right-left
+        restored.append((centre,end,width))
+    if restored!=bars:
+        return fit_mixed_bars(gray,restored,recovered=True)
+
+
+def fit_mixed_bars(gray,bars,*,recovered=False):
+    w = gray.shape[1]
     centres,ends,widths = np.array(bars).T
     pitch = (centres[-1]-centres[0])/(len(bars)-1)
     if (np.max(abs(np.diff(centres)-pitch))>.05*pitch or
@@ -502,6 +529,9 @@ def mixed_card_row(gray):
     boxes = []
     for left,right,end in zip(edges,edges[1:],ends):
         end = int(end)
+        # A faint extension alone must not turn an empty cell into a card.
+        if recovered and gray[top+3:end-3,left+3:right-3].std()<12:
+            return
         if end<bottom-.5*step:
             if abs(bottom-end-step)>.07*step or not paired_locks(gray[end:bottom,left:right]):
                 return
