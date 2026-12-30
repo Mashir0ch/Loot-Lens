@@ -106,15 +106,21 @@ def check(app_root, folder):
             assert not server.calls
             # Only the disposable hosted Windows job installs this freshly
             # generated localhost certificate, then removes that exact entry.
-            import hashlib
-            thumb = hashlib.sha1(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-            def store(*args):
-                # CurrentUser\Root may prompt on an unattended desktop.
-                # The ephemeral runner's machine store supports silent install.
-                print('Loopback certificate',args[0])
-                subprocess.run(['certutil','-silent','-f',*args],check=True,
-                               timeout=15,capture_output=True)
-            store('-addstore','Root',str(cert))
+            der = folder/'localhost.cer'
+            der.write_bytes(ssl.PEM_cert_to_DER_cert(cert.read_text()))
+            def store(action):
+                # Use the Windows certificate API on the disposable VM.
+                script = """
+                    $ErrorActionPreference = 'Stop'
+                    $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:TEST_CERT)
+                    $root = [Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+                    $root.Open('ReadWrite')
+                    try { $root.ACTION($leaf) } finally { $root.Close() }
+                """
+                subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',
+                                script.replace('ACTION',action)],check=True,timeout=25,
+                               env=dict(os.environ,TEST_CERT=str(der)))
+            store('Add')
             try:
                 assert 'HTTP 404' in desktop.report_probe()
                 assert send()==39
@@ -129,7 +135,7 @@ def check(app_root, folder):
                 assert server.calls==['HEAD /report']+['/report']*9,server.calls
                 print('Verified WinHTTP HEAD, strict TLS, POST, redirects and error statuses')
             finally:
-                store('-delstore','Root',thumb)
+                store('Remove')
             server.status = 200
             server.calls.clear()
             desktop.REPORT_URL = f'https://127.0.0.1:{server.server_port}/report'
@@ -174,7 +180,6 @@ def check(app_root, folder):
                         raise AssertionError('Proxy refusal was ignored')
                 assert proxy.calls==['proxy']
                 assert server.calls==['/report']*(2+len(rejected))
-    desktop.catalog.db.close()
     print('Verified strict TLS, POST /report, no redirects, HTTP errors, disconnect and proxy 407')
 
 
@@ -184,4 +189,8 @@ if __name__=='__main__':
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='loot-tls-') as temp:
         os.environ['LOCALAPPDATA'] = temp
-        check(args.app_root,Path(temp))
+        try:
+            check(args.app_root,Path(temp))
+        finally:
+            if 'desktop' in sys.modules:
+                sys.modules['desktop'].catalog.db.close()
