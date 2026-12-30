@@ -12,6 +12,19 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_half_pitch_requires_small_complete_run(self):
+        from recognition import half_pitch_counter
+        from tools.ocr_benchmark import counter
+        for cells in (1,2):
+            for qty in (None,1,6,12,27,47,56,65,80,119):
+                pic = Image.new('RGB',(74*cells,76*cells),(35,31,31))
+                if qty:
+                    counter(pic,qty,False)
+                for width in (99,118):
+                    tile = np.asarray(pic.resize((width,round(width*76/74))))
+                    expected = qty if cells==2 and qty and qty>=10 else None
+                    self.assertEqual(half_pitch_counter(tile),expected,(width,cells,qty))
+
     def test_small_gift_digit_never_shortens_a_run(self):
         from recognition import small_gift_digit
         from tools.ocr_benchmark import counter

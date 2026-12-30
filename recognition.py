@@ -1661,6 +1661,19 @@ def contrast_native_count(tile,unit):
     return result
 
 
+def half_pitch_counter(tile):
+    """Check both axes of a possible 2x2 slot before accepting a small run."""
+    h,w = tile.shape[:2]
+    vertical,horizontal = h/2,w*38/74
+    if not 45<=vertical<=68 or abs(vertical-horizontal)>2:
+        return
+    def at(step):
+        return native_count(tile,step) or contrast_native_count(tile,step)
+    value = at(vertical)
+    if value and (round(vertical)==round(horizontal) or value==at(horizontal)):
+        return value
+
+
 def inventory_quantity(tile,digits,unit,in_panel):
     # The right-aligned counter survives even when a crop omits the grid.
     img = counter_pixels(tile,unit)
@@ -3475,6 +3488,10 @@ def scan(image, prices, samples, single=False, grid=None):
                 if checked and checked != qty:
                     qty = checked
                     method += ' · По весу'
+            if name and not qty and not mail and not durability and unit>.75*h:
+                # A row of square 2x2 items can look like a single-cell grid
+                # when the category divider fades. Only fill missing counts.
+                qty = half_pitch_counter(tile)
             if durability:
                 method += ' · Прочность'
             result.append(Stack(Image.fromarray(tile), name, qty, method, (x,y,w,h), candidates))
