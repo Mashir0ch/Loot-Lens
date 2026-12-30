@@ -12,6 +12,26 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_small_gift_weight_needs_decimal_and_matching_digit(self):
+        from PIL import ImageDraw
+        from recognition import confirms_gift_weight
+        from tools.ocr_benchmark import counter
+        for quantity,fraction in ((6,2),(7,4)):
+            pic = Image.new('RGB',(148,76),(34,32,31))
+            counter(pic,quantity,False)
+            draw = ImageDraw.Draw(pic)
+            draw.line([(7,61),(9,59),(9,67)],'#cccccc')
+            points = ([(0,1),(1,0),(5,0),(6,1),(6,2),(1,5),(0,6),(0,8),(6,8)]
+                      if fraction==2 else [(5,8),(5,0),(0,6),(6,6)])
+            draw.line([(18+x,59+y) for x,y in points],'#cccccc')
+            draw.text((27,57),'kr',fill='#cccccc')
+            for decimal in (False,True):
+                if decimal:
+                    draw.point((14,67),'#cccccc')
+                tile = np.asarray(pic.resize((99,51)))
+                self.assertEqual(bool(confirms_gift_weight(tile,3/.67,quantity)),decimal)
+                self.assertFalse(confirms_gift_weight(tile,3/.67,13-quantity))
+
     def test_half_pitch_requires_small_complete_run(self):
         from recognition import half_pitch_counter
         from tools.ocr_benchmark import counter

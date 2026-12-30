@@ -2406,6 +2406,42 @@ def small_gift_title(tile,words,titles):
     return titles.exact.get(key,'')
 
 
+@lru_cache(maxsize=1)
+def decimal_weight_shapes():
+    # Single-digit gift counts above five weigh 1.2, 1.4, 1.6 or 1.8 kg.
+    # Include all fractional digits as competitors, even impossible weights.
+    shapes = []
+    for fraction in '0123456789':
+        ref = np.zeros((39,66),np.uint8)
+        for c,left in (('1',4),(fraction,39)):
+            points = [(left+round(x*2.6),6+round(y*2.5)) for x,y in MAIL_STROKES[c]]
+            cv.polylines(ref,[np.array(points,np.int32)],False,230,2)
+        cv.circle(ref,(30,31),1,230,-1)
+        shapes.append(ref)
+    return shapes
+
+
+def confirms_gift_weight(tile,zoom,digit):
+    """Require an independent decimal weight on the same timed gift."""
+    band = tile[-round(68/zoom):,:round(123/zoom)].min(2)
+    ink = cv.resize(band,None,fx=zoom,fy=zoom,interpolation=cv.INTER_CUBIC)
+    matches = []
+    for fraction,ref in enumerate(decimal_weight_shapes()):
+        pattern = cv.GaussianBlur(ref,(15,15),zoom/2)
+        score = cv.matchTemplate(ink[:,:94],pattern,cv.TM_CCOEFF_NORMED)
+        _,value,_,point = cv.minMaxLoc(score)
+        matches.append((value,fraction,point))
+    matches.sort(reverse=True)
+    value,fraction,(x,y) = matches[0]
+    if value<.75 or value-matches[1][0]<.06 or 10+fraction!=2*digit:
+        return False
+    # Check for ink at the decimal baseline, a clear gap above it and
+    # the unit to the right. A missing separator can mean ten times as much.
+    return (ink[y+28:y+34,x+28:x+32].max()>85 and
+            ink[y+5:y+22,x+24:x+34].max()<85 and
+            ink[y+12:y+31,x+66:x+85].max()>95)
+
+
 def small_gift_digit(tile,unit):
     """Single counter on a reduced timed gift. Never truncate a longer run."""
     if not 36<=unit<65:
@@ -2418,6 +2454,7 @@ def small_gift_digit(tile,unit):
         return
     # The resampling blur grows with zoom. Compare at two nearby widths.
     result = None
+    needs_weight = False
     for sigma in (.45*zoom,.55*zoom):
         refs = [cv.GaussianBlur(ref,(15,15),sigma) for ref in inventory_strokes()]
         def match(im,ref):
@@ -2433,10 +2470,14 @@ def small_gift_digit(tile,unit):
         values = [match(patch,ref).max() for ref in refs[:-1]]
         values[5] = max(values[5],values.pop())
         digit = int(np.argmax(values))
-        if (not digit or values[digit]<.80 or values[digit]-sorted(values)[-2]<.08
+        margin = values[digit]-sorted(values)[-2]
+        if (not digit or values[digit]<.75 or margin<.04
                 or (result and digit!=result)):
             return
+        needs_weight |= values[digit]<.80 or margin<.08
         result = digit
+    if needs_weight and (result<6 or not confirms_gift_weight(tile,zoom,result)):
+        return
     return result
 
 
