@@ -93,7 +93,7 @@ jobs:
           PY
           (cd ../dist/LootLens && python/python.exe -c "import catalog; assert catalog.prices()['update-check']==123; assert any(row[0]=='update-check' for row in catalog.samples()); catalog.db.close()")
           (cd ../dist/v2.37 && sha256sum -c SHA256SUMS.txt)
-          ../dist/LootLens/python/python.exe tools/report_tls_smoke.py --app-root ../dist/LootLens
+          ../dist/LootLens/python/python.exe -u tools/report_tls_smoke.py --app-root ../dist/LootLens
           ../dist/LootLens/python/python.exe tools/desktop_smoke.py --app-root ../dist/LootLens
       - name: Start the updated Windows application
         shell: pwsh

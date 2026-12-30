@@ -93,7 +93,9 @@ def check(app_root, folder):
     with serve(context) as server, serve() as proxy:
         server.version,server.status = VERSION,200
         desktop.REPORT_URL = f'https://127.0.0.1:{server.server_port}/report'
-        if desktop.USE_WINHTTP and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted':
+        if (desktop.USE_WINHTTP and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
+                and os.environ.get('GITHUB_ACTIONS')=='true'):
+            print('Testing WinHTTP with an untrusted localhost issuer')
             desktop.REPORT_URL = f'https://localhost:{server.server_port}/report'
             try:
                 send()
@@ -107,7 +109,11 @@ def check(app_root, folder):
             import hashlib
             thumb = hashlib.sha1(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
             def store(*args):
-                subprocess.run(['certutil','-user',*args],check=True,capture_output=True)
+                # CurrentUser\Root may prompt on an unattended desktop.
+                # The ephemeral runner's machine store supports silent install.
+                print('Loopback certificate',args[0])
+                subprocess.run(['certutil','-silent','-f',*args],check=True,
+                               timeout=15,capture_output=True)
             store('-addstore','Root',str(cert))
             try:
                 assert 'HTTP 404' in desktop.report_probe()
