@@ -3,3 +3,8 @@ __pycache__/
 *.sqlite*
 keys.json
 *.pyc
+
+# Local agent utilities
+.agent-tools/
+graphify-out/
+.serena/

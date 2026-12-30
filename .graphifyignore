@@ -1,0 +1,27 @@
+# Local agent tools and generated knowledge graph, never index them.
+.agent-tools/
+graphify-out/
+.serena/
+.git/
+.agents/
+.codex/
+node_modules/
+.site/
+downloads/
+dist/
+build/
+python/
+tessdata/
+attachments/
+Скрины/
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.zip
+*.npz
+*.exe
+*.dll
+*.json
+*.pdf
+Poligon-STALZONE-v46.html
