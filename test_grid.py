@@ -5,6 +5,74 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_amount_on_item_is_not_stack_size(self):
+        from unittest.mock import patch
+        from recognition import denomination_choices, denomination_index
+        labels = ['20 жетонов','500 жетонов','50 жетонов','20 кредитов','Модель 20']
+        art = np.full((5,32,32,3),33,np.uint8)
+        art[:,8:24,4:28] = (90,140,160)
+        art[1,15,15] = (130,150,190)
+        art[2] = 255-art[2]
+        for fn in (denomination_choices,denomination_index):
+            fn.cache_clear()
+            self.addCleanup(fn.cache_clear)
+        with patch('recognition.icon_index',return_value=(labels,art,None)):
+            self.assertEqual(denomination_choices(labels[0]),tuple(labels[:2]))
+            for label in labels[2:]:
+                self.assertFalse(denomination_choices(label))
+
+    def test_reverse_projection_requires_independent_support(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76, 74, 3), np.uint8)
+        for projected in ({'B':.99, 'C':.98}, {'C':.99}, {'B':.99, 'C':.87}):
+            def flexible(tile, mail, *, proof):
+                proof.update(projected)
+                return {'B':.99, 'C':.85}, True
+            with patch('recognition.icon_scores', return_value={'A':.83}), \
+                    patch('recognition.registered_icons', return_value={'A':.91}), \
+                    patch('recognition.aspect_check', side_effect=flexible), \
+                    patch('recognition.central_icon_scores', return_value={}):
+                name, options = identify_icon(tile)
+                if projected.get('C')==.87:
+                    self.assertEqual(name, 'B')
+                else:
+                    self.assertFalse(name)
+                    self.assertIn('B', options)
+
+    def test_independent_fit_can_expose_a_missing_neighbour(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76, 74, 3), np.uint8)
+        with patch('recognition.icon_scores', return_value={'A':.87}), \
+                patch('recognition.registered_icons', return_value={'A':.98}), \
+                patch('recognition.aspect_check', return_value=({'A':.99,'B':.989},True)):
+            self.assertEqual(identify_icon(tile, mail=True), ('', ('A','B')))
+
+    def test_name_and_quantity_use_the_same_rectangle(self):
+        from unittest.mock import patch
+        from PIL import Image
+        from recognition import scan
+        im = np.full((76,148,3),32,np.uint8)
+        im[:,74:] = 52
+        log = []
+        def identify(tile,*args,**kwargs):
+            key = int(tile[0,0,0])
+            log.append(('item',key))
+            return ('Медь' if key==32 else 'Латунь'), ()
+        def quantity(tile,*args):
+            key = int(tile[0,0,0])
+            log.append(('qty',key))
+            return (27 if key==32 else 47), False
+        boxes = [(0,0,74,76),(74,0,74,76)]
+        with patch('recognition.grid_boxes',return_value=boxes), \
+                patch('recognition.occupied',return_value=True), \
+                patch('recognition.identify_icon',side_effect=identify), \
+                patch('recognition.inventory_quantity',side_effect=quantity):
+            stacks = scan(Image.fromarray(im),{},[],grid=True)
+        self.assertEqual(log,[('item',32),('qty',32),('item',52),('qty',52)])
+        self.assertEqual([(s.name,s.qty) for s in stacks],[('Медь',27),('Латунь',47)])
+
     def test_mixed_row_requires_locks_under_every_short_card(self):
         from recognition import mixed_card_row
         gray = np.full((144, 504), 35, np.uint8)

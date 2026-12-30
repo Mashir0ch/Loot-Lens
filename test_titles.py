@@ -5,6 +5,23 @@ from recognition import TitleIndex, number
 
 
 class TitleTest(unittest.TestCase):
+    def test_latin_retry_needs_complete_ending_and_restores_digit_mode(self):
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from recognition import latin_title
+        name = 'Raven MK-12 (А)'
+        titles = TitleIndex([name, 'Raven MK-12 AS-103S'])
+        engine = Mock()
+        engine.GetVariableAsString.return_value = '0123456789xX'
+        strip = np.zeros((20,148), np.uint8)
+        with patch('recognition.read',side_effect=['Raven MK-12 A','Raven MK-12 (A)','Raven MK-12 (A)']):
+            self.assertFalse(latin_title(engine,strip,strip,titles,[name]))
+            self.assertEqual(latin_title(engine,strip,strip,titles,[name]),name)
+            self.assertFalse(latin_title(engine,strip,strip,titles,['Raven MK-12 AS-103S']))
+            strip[:,-1] = 200
+            self.assertFalse(latin_title(engine,strip,strip,titles,[name]))
+        engine.SetVariable.assert_called_with('tessedit_char_whitelist','0123456789xX')
+
     def test_clipped_suffix_and_year(self):
         short = 'Старый кейс 2-го уровня'
         marked = short + ' 2024'

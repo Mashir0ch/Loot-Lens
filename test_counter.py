@@ -12,6 +12,31 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_small_gift_digit_never_shortens_a_run(self):
+        from recognition import small_gift_digit
+        from tools.ocr_benchmark import counter
+        hits = 0
+        for q in (1,2,3,4,5,6,7,8,9,12,16,27,41,47,65,80,115):
+            im = Image.new('RGB',(148,76),(34,32,31))
+            counter(im,q,False)
+            for scale in (.5,.54,.67,.8):
+                t = np.asarray(im.resize(tuple(round(k*scale) for k in im.size)))
+                value = small_gift_digit(t,scale*76)
+                if q>=10:
+                    self.assertIsNone(value)
+                elif value:
+                    self.assertEqual(value,q)
+                    hits += 1
+        self.assertGreater(hits,0)
+
+    def test_contrast_readings_must_agree(self):
+        from unittest.mock import patch
+        from recognition import contrast_native_count
+        t = np.full((51,50,3),100,np.uint8)
+        for pair,expected in [((47,47),47), ((47,1),None), ((27,None),None)]:
+            with patch('recognition.native_count',side_effect=pair):
+                self.assertEqual(contrast_native_count(t,51),expected)
+
     def test_artwork_and_leading_digits(self):
         with Image.open(FIXTURES/'quantities.png') as sheet, \
                 PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='eng') as engine:
