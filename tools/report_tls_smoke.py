@@ -22,13 +22,18 @@ class Stub(BaseHTTPRequestHandler):
         self.server.calls.append('proxy')
         self.send_error(407)
 
+    def do_HEAD(self):
+        assert not int(self.headers.get('Content-Length',0))
+        self.server.calls.append('HEAD '+self.path)
+        self.send_error(404)
+
     def do_GET(self):
         self.server.calls.append('redirect')
         self.send_error(404)
 
     def do_POST(self):
         self.server.calls.append(self.path)
-        assert self.connection.selected_alpn_protocol()=='http/1.1'
+        assert self.connection.selected_alpn_protocol() in ('http/1.1',None)
         assert self.headers['Content-Type']=='application/json'
         assert self.headers['Accept']=='application/json'
         length = int(self.headers['Content-Length'])
@@ -70,7 +75,7 @@ def check(app_root, folder):
 
     key, cert = folder/'key.pem', folder/'cert.pem'
     subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes','-x509','-days','1',
-                    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1',
+                    '-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1,DNS:localhost',
                     '-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert,key)
@@ -88,6 +93,41 @@ def check(app_root, folder):
     with serve(context) as server, serve() as proxy:
         server.version,server.status = VERSION,200
         desktop.REPORT_URL = f'https://127.0.0.1:{server.server_port}/report'
+        if desktop.USE_WINHTTP and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted':
+            desktop.REPORT_URL = f'https://localhost:{server.server_port}/report'
+            try:
+                send()
+            except desktop.ReportTransportError as error:
+                assert error.code in (12175,12045),error.code
+            else:
+                raise AssertionError('WinHTTP trusted an unknown issuer')
+            assert not server.calls
+            # Only the disposable hosted Windows job installs this freshly
+            # generated localhost certificate, then removes that exact entry.
+            import hashlib
+            thumb = hashlib.sha1(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+            def store(*args):
+                subprocess.run(['certutil','-user',*args],check=True,capture_output=True)
+            store('-addstore','Root',str(cert))
+            try:
+                assert 'HTTP 404' in desktop.report_probe()
+                assert send()==39
+                for status in (302,307,403,407,413,429,502,503):
+                    server.status = status
+                    try:
+                        send()
+                    except HTTPError as error:
+                        assert error.code==status
+                    else:
+                        raise AssertionError(status)
+                assert server.calls==['HEAD /report']+['/report']*9,server.calls
+                print('Verified WinHTTP HEAD, strict TLS, POST, redirects and error statuses')
+            finally:
+                store('-delstore','Root',thumb)
+            server.status = 200
+            server.calls.clear()
+            desktop.REPORT_URL = f'https://127.0.0.1:{server.server_port}/report'
+        desktop.USE_WINHTTP = False
         # Scope the proxy and trust settings to this test process. Neither
         # the system certificate store nor the production endpoint is touched.
         with patch.dict(os.environ,{'no_proxy':'127.0.0.1','NO_PROXY':'127.0.0.1'}):

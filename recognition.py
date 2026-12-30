@@ -2216,6 +2216,67 @@ def attachment_row(im, regions, digits):
     return mail
 
 
+def wrapped_mail(im, boxes, digits):
+    """A regular mailbox can look like an inventory with missing outer columns."""
+    regions = cards(im)
+    if len(regions)<=len(boxes) or not 4<=len(regions)<=100:
+        return {}
+    x,y,w,h = regions[0]
+    if not .9<w/h<1.06 or not any(t>y+h for _,t,_,_ in regions):
+        return {}
+    # Require separate rectangular cells with gutters in both directions.
+    for left,top,width,height in regions:
+        if abs(width-w)>.05*w or abs(height-h)>.05*h:
+            return {}
+        for other,row,_,_ in regions:
+            dx,dy = left-other,top-row
+            if (abs(dy)<.1*h and 0<dx<=w) or (abs(dx)<.1*w and 0<dy<=h):
+                return {}
+    mail = attachment_row(im,regions,digits)
+    if len(mail)!=len(regions) or sum(bool(q) for q in mail.values())<.8*len(regions):
+        return {}
+    for box,qty in mail.items():
+        x,y,w,h = box
+        if (w,h)==(74,76):
+            continue
+        # A fractional pitch can join the open top of 5 into a 9.
+        # Require the complete width and agreement at native slot size.
+        tile = im[y:y+h,x:x+w]
+        normal = cv.resize(tile,(74,76),interpolation=cv.INTER_LINEAR)
+        cols = np.where(normal[56:70].min(2)>100)[1]
+        if not len(cols) or np.ptp(cols)<30 or abs(int(cols.max())-65)>3:
+            continue
+        value = mail_count(normal,digits)
+        if not value or value==qty or abs(int(np.ptp(cols))-(6+9*len(str(value))))>3:
+            continue
+        if qty and len(str(qty))==len(str(value)):
+            # Do not exchange two complete readings on OCR votes alone.
+            # A 5 has an opening at the upper right where a 9 has a stem.
+            old,new = str(qty),str(value)
+            left = 66-9*len(new)
+            if (old[0]!='9' or new[0]!='5' or old[1:]!=new[1:] or left<0
+                    or normal[58:60,left+5:left+8].min(2).max()>100):
+                continue
+        if value==mail_count(cv.resize(tile,(74,76),interpolation=cv.INTER_CUBIC),digits):
+            mail[box] = value
+    return mail
+
+
+def gift_ribbon(tile,hint):
+    """Check a bow above a tall box and a narrow ribbon down its face."""
+    if hint not in ('Огромный подарок','Большой подарок'):
+        return False
+    a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(np.int16)
+    r,g,b = a.transpose(2,0,1)
+    ribbon = ((r>g)&(g>b+10)&(r>65) if hint=='Огромный подарок'
+              else (g>r+5)&(g>=b-3)&(g>43))
+    art = np.max(abs(a-np.median(a[4:10,8:66],axis=(0,1))),axis=2)>20
+    stripe = ribbon[30:53,24:50].mean(1)
+    return (art[29:54,20:54].mean()>.8 and art[10:25,12:26].mean()<.1
+            and art[10:25,48:62].mean()<.1 and ribbon[15:27,26:48].sum()>20
+            and np.mean((stripe>.05)&(stripe<.55))>.75)
+
+
 def mail_gift(tile):
     # Small centred mail icons have a different scale from inventory artwork.
     a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(float)
@@ -2533,7 +2594,11 @@ def scan(image, prices, samples, single=False, grid=None):
         digits.SetVariable('tessedit_char_whitelist', '0123456789xX')
         mail = {}
         hints = {}
-        if not grid and not single and not panels:
+        if len(panels)==1:
+            mail = wrapped_mail(im,boxes,digits)
+            if mail:
+                panels,units,boxes = [],{},list(mail)
+        elif not grid and not single and not panels:
             if regions is None:
                 regions = cards(im)
             mail = attachment_row(im,regions,digits)
@@ -2546,8 +2611,14 @@ def scan(image, prices, samples, single=False, grid=None):
                 mail[boxes[0]] = q
         if mail:
             hints = {(x,y,w,h):mail_gift(im[y:y+h,x:x+w]) for x,y,w,h in boxes}
-        gift_set = (len(set(hints.values())-{None})>=3 and
-                    sum(bool(h) for h in hints.values())>=.8*len(hints))
+        # Three colours of unrelated crates can satisfy the colour tests.
+        # For a pair require independent shape evidence on both gifts.
+        ribbons = {hint for (x,y,w,h),hint in hints.items()
+                   if gift_ribbon(im[y:y+h,x:x+w],hint)}
+        kinds = set(hints.values())-{None}
+        gift_set = (len(ribbons)==2 and len(hints)==2) or (
+                    len(kinds)>=3 and sum(bool(h) for h in hints.values())>=.8*len(hints)
+                    and bool(kinds & {'Большой подарок','Огромный подарок'}))
         if not (single or grid or mail or panels):
             boxes = [box for box in boxes if not inventory_toolbar(im, box, boxes)]
             boxes = [box for box in boxes if not side_panel(im, box, boxes)]

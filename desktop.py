@@ -306,6 +306,92 @@ def report_png(image):
             clean = clean.resize(tuple(max(1,int(n*factor)) for n in clean.size))
 
 
+USE_WINHTTP = sys.platform == 'win32'
+
+
+class ReportTransportError(OSError):
+    def __init__(self, stage, code):
+        super().__init__(code,stage)
+        self.stage = stage
+        self.code = code
+
+
+def windows_report(payload=None):
+    """Use Windows proxy discovery and Schannel. A probe sends HEAD with no body."""
+    import ctypes as ct
+    from ctypes import c_uint32 as DWORD, c_void_p as HANDLE, c_wchar_p as STRING
+    from urllib.parse import urlsplit
+    from updater import VERSION
+
+    url = urlsplit(REPORT_URL)
+    if url.scheme!='https' or not url.hostname or url.username is not None or url.path!='/report':
+        raise ValueError('HTTPS report endpoint required')
+    api = ct.WinDLL('winhttp.dll',use_last_error=True,winmode=0x800)
+    handles = []
+
+    def call(name, types, *args, handle=False):
+        fn = getattr(api,'WinHttp'+name)
+        fn.argtypes = types
+        fn.restype = HANDLE if handle else ct.c_int
+        result = fn(*args)
+        if not result:
+            raise ReportTransportError(name,ct.get_last_error())
+        if handle:
+            handles.append(result)
+        return result
+
+    try:
+        # WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, synchronous on the upload thread.
+        session = call('Open',[STRING,DWORD,STRING,STRING,DWORD],
+                       'PoligonLoot/'+VERSION,4,None,None,0,handle=True)
+        call('SetTimeouts',[HANDLE]+[ct.c_int]*4,session,10000,15000,45000,45000)
+        host = call('Connect',[HANDLE,STRING,ct.c_ushort,DWORD],
+                    session,url.hostname,url.port or 443,0,handle=True)
+        method = 'HEAD' if payload is None else 'POST'
+        request = call('OpenRequest',[HANDLE,STRING,STRING,STRING,STRING,HANDLE,DWORD],
+                       host,method,url.path,None,None,None,0x00800000,handle=True)
+        # WINHTTP_OPTION_REDIRECT_POLICY = NEVER. Keep all TLS checks enabled.
+        never = DWORD(0)
+        call('SetOption',[HANDLE,DWORD,HANDLE,DWORD],request,88,ct.byref(never),ct.sizeof(never))
+        headers = 'Accept: application/json\r\n'
+        if payload is not None:
+            headers += 'Content-Type: application/json\r\n'
+        length = len(payload or b'')
+        # Never replay a request, including ERROR_WINHTTP_RESEND_REQUEST.
+        call('SendRequest',[HANDLE,STRING,DWORD,ct.c_char_p,DWORD,DWORD,ct.c_size_t],
+             request,headers,len(headers),payload,length,length,0)
+        call('ReceiveResponse',[HANDLE,HANDLE],request,None)
+        status = DWORD()
+        size = DWORD(ct.sizeof(status))
+        call('QueryHeaders',[HANDLE,DWORD,STRING,HANDLE,HANDLE,HANDLE],
+             request,0x20000000 | 19,None,ct.byref(status),ct.byref(size),None)
+        if payload is None or status.value!=200:
+            return status.value,b''
+        body = bytearray()
+        buf = ct.create_string_buffer(1025)
+        received = DWORD()
+        while len(body)<=1024:
+            call('ReadData',[HANDLE,HANDLE,DWORD,HANDLE],
+                 request,buf,1025-len(body),ct.byref(received))
+            if not received.value:
+                return status.value,bytes(body)
+            body.extend(buf.raw[:received.value])
+        raise ValueError('Oversized confirmation')
+    finally:
+        api.WinHttpCloseHandle.argtypes = [HANDLE]
+        for handle in reversed(handles):
+            api.WinHttpCloseHandle(handle)
+
+
+def report_probe():
+    """No selection, prices, consent changes or issue creation."""
+    try:
+        status,_ = windows_report()
+        return f'WinHTTP HEAD /report: HTTP {status}. Ответ получен по HTTPS. Отправка не проверялась.'
+    except Exception as exc:
+        return report_error(exc)
+
+
 def post_report(data):
     """One verified POST. Never forward a screenshot to a redirect target."""
     import json, ssl
@@ -319,21 +405,28 @@ def post_report(data):
     if not REPORT_URL.startswith('https://'):
         raise ValueError('HTTPS required')
     payload = json.dumps(data,separators=(',',':')).encode('utf-8')
-    request = Request(REPORT_URL,payload,method='POST',headers={
-        'Content-Type':'application/json', 'Content-Length':str(len(payload)),
-        'Accept':'application/json', 'User-Agent':'PoligonLoot/'+VERSION})
-    # The default context loads the Windows ROOT and CA stores. Retain
-    # urllib's system proxy handling, including the proxy bypass list.
-    context = ssl.create_default_context()
-    if ssl.HAS_ALPN:
-        context.set_alpn_protocols(['http/1.1'])
-    opener = build_opener(HTTPSHandler(context=context),NoRedirect())
-    with opener.open(request,timeout=45) as response:
-        reply = json.loads(response.read(1024))
-        number = reply.get('number') if isinstance(reply,dict) else None
-        if type(number) is not int or number < 1:
-            raise ValueError('No report number')
-        return number
+    if USE_WINHTTP:
+        from urllib.error import HTTPError
+        status,body = windows_report(payload)
+        if status!=200:
+            raise HTTPError(REPORT_URL,status,'Report rejected',{},None)
+    else:
+        request = Request(REPORT_URL,payload,method='POST',headers={
+            'Content-Type':'application/json', 'Content-Length':str(len(payload)),
+            'Accept':'application/json', 'User-Agent':'PoligonLoot/'+VERSION})
+        context = ssl.create_default_context()
+        if ssl.HAS_ALPN:
+            context.set_alpn_protocols(['http/1.1'])
+        opener = build_opener(HTTPSHandler(context=context),NoRedirect())
+        with opener.open(request,timeout=45) as response:
+            body = response.read(1025)
+    if len(body)>1024:
+        raise ValueError('Oversized confirmation')
+    reply = json.loads(body)
+    number = reply.get('number') if isinstance(reply,dict) else None
+    if type(number) is not int or number < 1:
+        raise ValueError('No report number')
+    return number
 
 
 def report_error(exc):
@@ -342,6 +435,18 @@ def report_error(exc):
     from urllib.error import HTTPError, URLError
     from urllib.request import getproxies
 
+    if isinstance(exc,ReportTransportError):
+        code = exc.code
+        message = {12002:'Истекло время ожидания.',12007:'Не найден адрес сервера (DNS).',
+                   12029:'Не удалось соединиться с сервером.',12030:'Соединение прервано.',
+                   12037:'Проверь срок сертификата и часы Windows.',
+                   12038:'Имя сервера не совпадает с сертификатом.',
+                   12045:'Windows не доверяет центру сертификации.',
+                   12175:'Ошибка проверки защищённого соединения TLS или сертификата.',
+                   12157:'Ошибка защищённого соединения TLS.',
+                   12166:'Ошибка настройки прокси.',12167:'Недоступен сценарий прокси.',
+                   12180:'Не удалось найти настройки прокси.'}.get(code,'Сетевая ошибка.')
+        return f'{message} (WinHTTP {code}, {exc.stage})'
     if isinstance(exc,HTTPError):
         if 300<=exc.code<400:
             return f'Сервер перенаправил запрос (HTTP {exc.code}). Снимки дальше не отправлены.'
@@ -602,9 +707,16 @@ class App:
         self.uploads.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
+    def probe_reports(self):
+        if not getattr(self,'probing',False):
+            self.probing = True
+            self.uploads.submit(lambda:self.events.put(('probe',report_probe())))
+
     def more_menu(self):
         menu = tk.Menu(self.root,tearoff=False,bg=PANEL,fg=INK,activebackground=ACTIVE,activeforeground=INK)
         consent = catalog.DIRECTORY/'share-reports.flag'
+        if REPORT_URL and USE_WINHTTP:
+            menu.add_command(label='Проверить связь без снимков',command=self.probe_reports)
         if REPORT_URL and consent.exists():
             menu.add_command(label='Отключить отправку отчётов',command=lambda:consent.unlink(missing_ok=True))
         menu.add_command(label='Запомнить предмет',command=lambda:self.capture(True),
@@ -1127,6 +1239,9 @@ class App:
                             self.repeat()
                         else:
                             self.capture(kind == 'teach')
+                elif kind == 'probe':
+                    self.probing = False
+                    messagebox.showinfo('Связь с сервером отчётов',data,parent=self.root)
                 elif kind == 'report':
                     self.finish_report(*data)
                 elif kind == 'keys':

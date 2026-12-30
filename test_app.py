@@ -79,7 +79,8 @@ class DesktopTest(unittest.TestCase):
             response = addinfourl(io.BytesIO(body),headers,request.full_url,status)
             response.msg = 'test'
             return response
-        with patch('urllib.request.getproxies',return_value={}), \
+        with patch.object(self.app,'USE_WINHTTP',False), \
+                patch('urllib.request.getproxies',return_value={}), \
                 patch.object(HTTPSHandler,'https_open',respond), \
                 patch.object(self.app,'REPORT_URL','https://example.invalid/report'):
             body,status = b'{"number":12}',200
@@ -97,6 +98,31 @@ class DesktopTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code,status)
                 caught.exception.close()
             self.assertEqual(len(seen),5)
+
+    def test_native_report_is_sent_once_and_probe_has_no_body(self):
+        import json
+        from urllib.error import HTTPError
+        app = self.app
+        data = dict(version='1.00',selection='synthetic',result='synthetic')
+        with patch.object(app,'USE_WINHTTP',True), patch.object(app,'windows_report') as native:
+            native.return_value = 404,b''
+            self.assertIn('HTTP 404',app.report_probe())
+            native.assert_called_once_with()
+            for status in (302,307,308,403,407):
+                native.reset_mock()
+                native.return_value = status,b''
+                with self.assertRaises(HTTPError) as caught:
+                    app.post_report(data)
+                self.assertEqual(caught.exception.code,status)
+                native.assert_called_once()
+                self.assertEqual(json.loads(native.call_args.args[0]),data)
+            for code in (12002,12030,12175,12038,12045,12032):
+                native.reset_mock()
+                native.side_effect = app.ReportTransportError('ReceiveResponse',code)
+                with self.assertRaises(app.ReportTransportError) as caught:
+                    app.post_report(data)
+                self.assertIn(str(code),app.report_error(caught.exception))
+                native.assert_called_once()
 
     def test_report_error_diagnostics_do_not_reveal_credentials(self):
         import socket, ssl

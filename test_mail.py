@@ -19,6 +19,34 @@ def sample(q):
  return im
 
 class MailTest(unittest.TestCase):
+    def test_wrapped_mail_keeps_both_outer_columns(self):
+        from recognition import wrapped_mail
+        from tools.ocr_benchmark import counter
+        expected = [500,500,500,500,500,486,500,500,500,500,500,496,500,500,
+                    500,500,500,500,500,500,18]
+        image = Image.new('RGB',(565,248),'#101010')
+        for i,qty in enumerate(expected):
+            tile = Image.new('RGB',(74,76),'#222121')
+            counter(tile,qty,True)
+            image.paste(tile,(11+round(78.67*(i%7)),4+81*(i//7)))
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
+            engine.SetVariable('tessedit_char_whitelist','0123456789xX')
+            mail = wrapped_mail(np.asarray(image),[None]*15,engine)
+            self.assertEqual(list(mail.values()),expected)
+            self.assertEqual(wrapped_mail(np.asarray(image),list(mail),engine),{})
+
+    def test_ribbons_need_both_a_bow_and_a_tall_box(self):
+        from recognition import gift_ribbon
+        tile = np.full((76,74,3),33,np.uint8)
+        tile[28:55,17:57] = (95,36,31)
+        tile[28:55,34:39] = (134,97,26)
+        self.assertFalse(gift_ribbon(tile,'Огромный подарок'))
+        tile[18:28,30:43] = (134,97,26)
+        self.assertTrue(gift_ribbon(tile,'Огромный подарок'))
+        self.assertFalse(gift_ribbon(tile,'Большой подарок'))
+        tile[40:] = 33
+        self.assertFalse(gift_ribbon(tile,'Огромный подарок'))
+
     def test_prefix_and_thin_digits(self):
         with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
             engine.SetVariable('tessedit_char_whitelist','0123456789xX')
