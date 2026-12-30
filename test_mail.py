@@ -47,6 +47,20 @@ class MailTest(unittest.TestCase):
         tile[40:] = 33
         self.assertFalse(gift_ribbon(tile,'Огромный подарок'))
 
+    def test_unrelated_attachment_vetoes_colour_group(self):
+        from recognition import mail_gift_set
+        im = np.full((76, 74*6, 3), 33, np.uint8)
+        kinds = ['Маленький подарок', 'Огромный подарок', 'Огромный подарок',
+                 'Большой подарок', 'Маленький подарок', None]
+        hints = {(i*74, 0, 74, 76): hint for i, hint in enumerate(kinds)}
+        for i in (1, 2, 3):
+            im[18:56, 74*i+20:74*i+54] = (120, 72, 50)
+        self.assertFalse(mail_gift_set(im, hints))
+        hints.pop((370, 0, 74, 76))
+        self.assertTrue(mail_gift_set(im, hints))
+        im[18:56, 94:128] = 33
+        self.assertFalse(mail_gift_set(im, hints))
+
     def test_prefix_and_thin_digits(self):
         with PyTessBaseAPI(path=str(ROOT/'tessdata'),lang='eng') as engine:
             engine.SetVariable('tessedit_char_whitelist','0123456789xX')

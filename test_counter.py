@@ -124,6 +124,34 @@ class CounterTest(unittest.TestCase):
                         tile = np.asarray(pic.resize(tuple(round(x*scale) for x in pic.size)))
                         self.assertEqual(inventory_quantity(tile,engine,len(tile),True),(qty,False))
 
+    def test_native_counter_at_fractional_offsets(self):
+        from recognition import native_count, mail_count
+        from tools.ocr_benchmark import counter
+        for mail in (False, True):
+            for qty in (2, 5, 6, 12, 47, 65, 80, 115):
+                tile = Image.new('RGB', (74, 76), (34, 32, 31))
+                counter(tile, qty, mail)
+                for pad in (0, 3, 7):
+                    with self.subTest(mail=mail, qty=qty, pad=pad):
+                        frame = Image.new('RGB', (74+2*pad, 76+2*pad), (22, 22, 22))
+                        frame.paste(tile, (pad, pad))
+                        pic = frame.resize(tuple(round(k*.67) for k in frame.size))
+                        edge = round(pad*.67)
+                        a = np.asarray(pic.crop((edge, edge, pic.width-edge, pic.height-edge)))
+                        # Single digits remain delegated to the original reader.
+                        self.assertEqual(native_count(a, None if mail else len(a)),
+                                         qty if qty>=10 else None)
+
+        # At this phase the old fallback took the final two strokes for a 3.
+        frame = Image.new('RGB', (92, 94), (22, 22, 22))
+        tile = Image.new('RGB', (74, 76), (34, 32, 31))
+        counter(tile, 65, True)
+        frame.paste(tile, (9, 9))
+        crop = np.asarray(frame.resize((66, 68)).crop((6, 6, 60, 62)))
+        with PyTessBaseAPI(path=str(ROOT/'tessdata'), lang='eng') as digits:
+            digits.SetVariable('tessedit_char_whitelist', '0123456789xX')
+            self.assertEqual(mail_count(crop, digits), 65)
+
     def test_reduced_counter_alignment(self):
         from recognition import inventory_quantity, mail_count
         from tools.ocr_benchmark import counter

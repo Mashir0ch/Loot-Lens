@@ -10,7 +10,7 @@ import difflib
 
 import cv2 as cv
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageDraw
 from tesserocr import PyTessBaseAPI, PSM
 
 ROOT = Path(__file__).resolve().parent
@@ -1538,12 +1538,116 @@ def scaled_inventory_count(tile, unit):
         return int(text)
 
 
+@lru_cache(2)
+def native_glyphs(mail):
+    w,h = (8,11) if mail else (7,9)
+    refs=[]
+    for c in '0123456789x':
+        im=Image.new('L',(w,h))
+        pen=ImageDraw.Draw(im)
+        if c=='x':
+            pen.line((0,0,w-2,w-1),255)
+            pen.line((0,w-1,w-2,0),255)
+        else:
+            pen.line([(round(x*(w-1)/7),round(y*(h-1)/10)) for x,y in MAIL_STROKES[c]],255)
+        refs.append(np.asarray(im))
+    return np.array(refs,np.float32)
+
+
+def cubic_weights(delta):
+    a=abs(delta)
+    return np.where(a<1,1-2.5*a*a+1.5*a**3,np.where(a<2,-.5*(a-1)*(a-2)**2,0))
+
+
+def centered_rows(a):
+    a=a-a.mean(-1,keepdims=True)
+    return a/np.maximum(np.linalg.norm(a,axis=-1,keepdims=True),1e-5)
+
+
+@lru_cache(6)
+def native_layouts(unit,mail):
+    """Project glyphs onto the captured grid with a common subpixel offset."""
+    # Sample once in native pixels. Upscaling a missing stroke can make
+    # a clipped digit look like a different, sharply printed one.
+    s=unit/76
+    refs=native_glyphs(mail)
+    _,h,w=refs.shape
+    dx,dy=np.meshgrid(np.arange(-1.25,1.26,.25),np.arange(-1.25,1.26,.25))
+    dx,dy=dx.ravel(),dy.ravel()
+    layouts=[]
+    for i in range(6):
+        for cross in ((False,True) if mail else (i==0,)):
+            if mail:
+                x0=-16-9*i if cross else -17-9*i
+                y0=-16 if cross else -19
+            else:
+                x0=-10 if cross else -11-8*i
+                y0=9 if cross else 7
+            def grid(start,n,shift,width):
+                center=(start+n/2)*s+shift
+                k=round(width*s)
+                idx=np.floor(center-k/2+.5).astype(int)[:,None]+np.arange(k)
+                off=idx[:,:,None]+.5-(shift[:,None,None]+(start+np.arange(n)+.5)*s)
+                return idx,cubic_weights(off).astype(np.float32)
+            x,kx=grid(x0,w-1 if cross else w,dx,w+1)
+            y,ky=grid(y0,w if cross else h,dy,h+3)
+            bank=refs[-1:,:w,:w-1] if cross else refs[:-1]
+            data=ky[:,None]@bank@kx[:,None].transpose(0,1,3,2)
+            layouts.append((x,y,centered_rows(data.reshape(*data.shape[:2],-1))))
+    return layouts
+
+
+def native_count(tile,unit):
+    """Accept a complete small multi-digit run only at one shared pitch."""
+    mail=unit is None
+    u=round(len(tile) if mail else unit)
+    if not 45<=u<=68 or len(tile)<.75*u or tile.shape[1]<.75*u:
+        return
+    scores=[]
+    levels=[]
+    light=tile.min(2).astype(np.float32)
+    for x,y,ref in native_layouts(u,mail):
+        if x.min() < -light.shape[1]:
+            break
+        patch=light[y[:,:,None],x[:,None,:]].reshape(len(x),-1)
+        score=np.einsum('ijk,ik->ij',ref,centered_rows(patch))
+        score[patch.std(-1)<12]=0
+        scores.append(score)
+        levels.append(patch)
+        if not mail and len(scores)==1 and score.max()<.80:
+            return
+
+    # Mail starts with a cross, inventory ends with one. Check all
+    # plausible lengths, including the space before the leading digit.
+    readings=set()
+    for n in range(2,len(scores)//2 if mail else len(scores)-1):
+        marker=scores[2*n+1 if mail else 0][:,0]
+        if marker.max()<.80:
+            continue
+        digits=np.stack(scores[:2*n:2] if mail else scores[1:n+1],axis=1)
+        values=digits.max(2)
+        j=(values.sum(1)+marker).argmax()
+        if marker[j]<.80 or values[j].min()<.76 or values[j].mean()<.85:
+            continue
+        if not mail and (scores[n+1][j].max()>.4 or
+                         (levels[n+1][j]>125).mean()>.15):
+            continue
+        run=digits[j]
+        if (values[j]-np.partition(run,-2,axis=-1)[:,-2]).min()<.04:
+            continue
+        text=''.join(str(k) for k in run.argmax(-1)[::-1])
+        if not text.startswith('0'):
+            readings.add(int(text))
+    if len(readings)==1:
+        return readings.pop()
+
+
 def inventory_quantity(tile,digits,unit,in_panel):
     # The right-aligned counter survives even when a crop omits the grid.
     img = counter_pixels(tile,unit)
     if img is not None and percent_counter(img):
         return 1, True
-    scaled = raster_digits(img,False)
+    scaled = native_count(tile,unit) or raster_digits(img,False)
     if not scaled and in_panel:
         scaled = scaled_inventory_count(tile,unit)
     if not scaled:
@@ -2035,7 +2139,7 @@ def aspect_check(tile,mail):
     return ranked_icons(keys,blend),agreement
 
 
-def identify_icon(tile, titled=False, mail=False):
+def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False):
     standard = icon_scores(tile,titled)
     aligned = registered_icons(tile,mail,titled)
 
@@ -2064,8 +2168,8 @@ def identify_icon(tile, titled=False, mail=False):
         checked,agreement = aspect_check(tile,mail)
         candidate,fit,lead = winner(checked)
         # At reduced inventory pitch a broken first digit can survive OCR.
-        # Keep the new match as an option instead of pricing an unsafe pair.
-        reliable_size = mail or min(tile.shape[:2])>=60
+        # Require a complete native counter before promoting that match.
+        reliable_size = mail or min(tile.shape[:2])>=60 or confirmed_counter
         if (reliable_size and agreement and fit>=.965 and lead>=.03 and
                 margin>=required and detail==candidate):
             return candidate, ()
@@ -2444,7 +2548,7 @@ def mail_count(tile, digits):
         if narrow:
             return narrow
     img = counter_pixels(tile,None)
-    scaled = raster_digits(img,True) or scaled_mail_number(tile) or counter_fallback(tile,None,img)
+    scaled = native_count(tile,None) or raster_digits(img,True) or scaled_mail_number(tile) or counter_fallback(tile,None,img)
     if scaled:
         return scaled
     if mask.sum()<12 or not mask[:,-round(w*.18):].any():
@@ -2606,6 +2710,37 @@ def short_gift_set(im,hints):
             pending.append((hint,art))
     return all(any(cv.absdiff(art,ref).mean()<3 for ref in confirmed.get(hint,()))
                for hint,art in pending)
+
+
+def mail_gift_set(im,hints):
+    """A mixed letter must not give an unrelated crate a gift price."""
+    kinds = set(hints.values())
+    if None in kinds or len(kinds)<2:
+        return False
+    if kinds=={'Обычный подарок','Маленький подарок','Скромный подарок'}:
+        return short_gift_set(im,hints)
+    tall = {'Огромный подарок','Большой подарок'}
+    if not kinds & tall:
+        return False
+    if len(hints)==2:
+        return all(gift_ribbon(im[y:y+h,x:x+w],hint)
+                   for (x,y,w,h),hint in hints.items())
+    if len(kinds)<3:
+        return False
+    # An unlabelled attachment should never inherit a gift identity
+    # from colours elsewhere in the row. Check each tall box independently.
+    for (x,y,w,h),hint in hints.items():
+        if hint not in tall:
+            continue
+        tile = im[y:y+h,x:x+w]
+        if gift_ribbon(tile,hint):
+            continue
+        a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA)
+        bg = np.median(a[4:10,8:66],axis=(0,1))
+        art = np.max(abs(a-bg),axis=2)>20
+        if art[21:55,24:50].mean()<.9 or art[12:50,:14].mean()>.1 or art[12:50,60:].mean()>.1:
+            return False
+    return True
 
 
 def mail_gift(tile):
@@ -2942,16 +3077,7 @@ def scan(image, prices, samples, single=False, grid=None):
                 mail[boxes[0]] = q
         if mail:
             hints = {(x,y,w,h):mail_gift(im[y:y+h,x:x+w]) for x,y,w,h in boxes}
-        # Three colours of unrelated crates can satisfy the colour tests.
-        # For a pair require independent shape evidence on both gifts.
-        ribbons = {hint for (x,y,w,h),hint in hints.items()
-                   if len(hints)==2 and gift_ribbon(im[y:y+h,x:x+w],hint)}
-        kinds = set(hints.values())-{None}
-        gift_set = (len(ribbons)==2 and len(hints)==2) or (
-                    len(kinds)>=3 and sum(bool(h) for h in hints.values())>=.8*len(hints)
-                    and bool(kinds & {'Большой подарок','Огромный подарок'}))
-        if kinds=={'Обычный подарок','Маленький подарок','Скромный подарок'}:
-            gift_set = short_gift_set(im,hints)
+        gift_set = mail_gift_set(im,hints)
         if not (single or grid or mail or panels):
             boxes = [box for box in boxes if not inventory_toolbar(im, box, boxes)]
             boxes = [box for box in boxes if not side_panel(im, box, boxes)]
@@ -3007,7 +3133,9 @@ def scan(image, prices, samples, single=False, grid=None):
             if not name and (mail or (qty and not titled)):
                 # Check the whole catalogue before applying any item-specific
                 # colour rules. Mail attachments have no title to read.
-                icon = identify_icon(tile,mail=bool(mail))
+                confirmed = (not mail and min(h,w)<60 and not durability and
+                             qty is not None and qty>=10 and native_count(tile,unit)==qty)
+                icon = identify_icon(tile,mail=bool(mail),confirmed_counter=confirmed)
                 if mail and not icon[0] and icon[1]:
                     # Rounding a small attachment to full pixels can stretch
                     # the sprite. Retry a one-pixel trim only when it restores
