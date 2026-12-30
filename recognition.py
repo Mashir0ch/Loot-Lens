@@ -2652,7 +2652,14 @@ def mail_digits(band, mask, digits, stems_only=False):
                      bar.sum(1).max() >= len(run)*.86 and
                      body[:,len(run)//2:].sum(0).max() >= .85*len(body) and
                      body[-1].sum() <= max(2,height*.3))
-        ones.append(len(run) <= height*.61 and
+        # A faint crossbar can disappear from the hard mask, leaving a
+        # narrow 4. Do not overwrite OCR's 4 with 1 when the bar survives
+        # in the original pixels of this glyph.
+        light = band[top:bottom,run].min(2)
+        middle = light[round(.55*height):round(.82*height)]
+        crossbar = (len(run)>=.45*height and
+                    (middle>95).sum(1).max()>=.86*len(run))
+        ones.append(not crossbar and len(run) <= height*.61 and
                     body.sum(0).max() >= .8*len(body) and
                     body.sum(1).max() <= max(2, height*.28))
     if any(ones) and all(a or b for a,b in zip(ones,fours)):
@@ -2894,6 +2901,22 @@ def short_gift_set(im,hints):
 
 def mail_gift_set(im,hints):
     """A mixed letter must not give an unrelated crate a gift price."""
+    if len(hints)==1:
+        (x,y,w,h),hint = next(iter(hints.items()))
+        tile = im[y:y+h,x:x+w]
+        if hint!='Большой подарок' or not gift_ribbon(tile,hint):
+            return False
+        # Without a second attachment, require both teal ribbons on
+        # opposite faces of the pale box and the bow above the lid.
+        a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(np.int16)
+        r,g,b = a.transpose(2,0,1)
+        teal = (g>r+5)&(g>=b-3)&(g>43)
+        def stripe(left,right):
+            return teal[30:51,left:right].mean(0).max()>.8
+        return (stripe(23,32) and stripe(47,55) and
+                teal[17:26,30:43].sum()>15 and
+                teal[30:51,32:46].mean()<.25 and
+                60<a[30:48,32:46].mean()<140)
     kinds = set(hints.values())
     if None in kinds or len(kinds)<2:
         return False

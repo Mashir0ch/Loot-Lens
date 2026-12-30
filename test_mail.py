@@ -19,6 +19,39 @@ def sample(q):
  return im
 
 class MailTest(unittest.TestCase):
+    def test_faint_crossbar_preserves_four_without_promoting_one(self):
+        from recognition import mail_digits
+        from unittest.mock import Mock, patch
+        # OCR can give 45 for both readings. Only the 4 has a faint
+        # horizontal stroke that disappears from the strict mask.
+        for bar,expected in ((True,45),(False,15)):
+            band = Image.new('RGB',(32,16),'#222121')
+            pen = ImageDraw.Draw(band)
+            pen.line((1,5,6,11),'white')
+            pen.line((6,5,1,11),'white')
+            pen.line([(9,7),(14,2),(14,11)],'white')
+            if bar:
+                pen.line((8,9,16,9),'#808080')
+                pen.point((14,9),'white')
+            pen.line([(25,2),(19,2),(19,6),(25,6),(25,11),(19,11)],'white')
+            raw = np.asarray(band)
+            with patch('recognition.read',return_value='45'):
+                self.assertEqual(mail_digits(raw,raw.min(2)>148,Mock()),expected)
+
+    def test_single_mail_needs_two_vertical_ribbons_and_bow(self):
+        from recognition import mail_gift_set
+        tile = np.full((76,74,3),32,np.uint8)
+        tile[28:56,17:57] = (92,92,88)
+        hints = {(0,0,74,76):'Большой подарок'}
+        teal = (43,68,66)
+        tile[28:55,26:30] = teal
+        tile[28:55,49:53] = teal
+        self.assertFalse(mail_gift_set(tile,hints))
+        tile[19:28,33:40] = teal
+        self.assertTrue(mail_gift_set(tile,hints))
+        tile[28:55,49:53] = (92,92,88)
+        self.assertFalse(mail_gift_set(tile,hints))
+
     def test_wrapped_mail_keeps_both_outer_columns(self):
         from recognition import wrapped_mail
         from tools.ocr_benchmark import counter
