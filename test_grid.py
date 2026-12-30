@@ -5,6 +5,32 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_mixed_row_requires_locks_under_every_short_card(self):
+        from recognition import mixed_card_row
+        gray = np.full((144, 504), 35, np.uint8)
+        for i, bottom in enumerate([130, 68, 68, 130]):
+            left = 12 + 120 * i
+            gray[bottom-1, left+4:left+117] = 130
+        for x in [162, 222, 282, 342]:
+            self.assertIsNone(mixed_card_row(gray))
+            gray[92:98, x-4:x+4] = 95
+            gray[98:107, x-6:x+6] = 110
+        boxes, _ = mixed_card_row(gray)
+        self.assertEqual(boxes, [(12, 7, 120, 123), (132, 7, 120, 61),
+                                 (252, 7, 120, 61), (372, 7, 120, 123)])
+
+    def test_mail_bow_needs_matching_shape_and_colour(self):
+        from recognition import short_gift_set
+        im = np.full((76, 148, 3), 35, np.uint8)
+        for x in (0, 74):
+            im[32:47, x+18:x+56] = (40, 85, 100)
+        hints = {(x, 0, 74, 76): 'Обычный подарок' for x in (0, 74)}
+        self.assertFalse(short_gift_set(im, hints))
+        im[27:31, 34:40] = (145, 105, 55)
+        self.assertTrue(short_gift_set(im, hints))
+        im[32:47, 92:130] = (90, 60, 35)
+        self.assertFalse(short_gift_set(im, hints))
+
     def test_partial_dividers(self):
         image = np.full((408, 368, 3), 34, np.uint8)
         for x in range(-41, 368, 74):
@@ -311,6 +337,85 @@ class InventoryGridTest(unittest.TestCase):
                         self.assertGreater(len(choices),5)
                     else:
                         self.assertEqual(answer,name)
+
+    def test_stretched_icons(self):
+        from PIL import Image
+        from recognition import icon_index, identify_icon
+        names,icons,_ = icon_index()
+        for name,w,h,mail in [('Успокоительное Профессора',50,65,False),
+                              ('Латунь',65,50,False),('Военная аптечка',32,43,True),
+                              ('Краска «Льдины»',43,32,True)]:
+            with self.subTest(name=name):
+                image = Image.new('RGB',(74,76),(33,33,33))
+                art = Image.fromarray(icons[names.index(name)]).resize((w,h))
+                image.paste(art,((74-w)//2+2,(76-h)//2-1))
+                self.assertEqual(identify_icon(np.asarray(image),mail=mail),(name,()))
+
+    def test_fit_preserves_near_ties_and_rejects_disagreement(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76,74,3),np.uint8)
+        # A high score after fitting both axes cannot break a tie. Neither
+        # can it outweigh disagreement between colour and edge evidence.
+        for aligned,extra,agrees in [({'A':.998,'B':.9975},{'A':.996},True),
+                                     ({'A':.95,'B':.94},{'A':.995},True),
+                                     ({'A':.95,'B':.89},{'B':.995},True),
+                                     ({'A':.95,'B':.89},{'A':.995},False)]:
+            with self.subTest(aligned=aligned,extra=extra,agrees=agrees), \
+                    patch('recognition.icon_scores',return_value={}), \
+                    patch('recognition.registered_icons',return_value=aligned), \
+                    patch('recognition.aspect_check',return_value=(extra,agrees)), \
+                    patch('recognition.central_icon_scores',return_value={}):
+                name,options = identify_icon(tile)
+                self.assertFalse(name)
+                self.assertEqual(set(options),{'A','B'})
+
+    def test_artwork_rounding_alone_cannot_pick_a_name(self):
+        from unittest.mock import patch
+        from recognition import pooled_icon_vectors, ranked_icons, rounded_aliases
+        icons = np.full((3,32,32,3),33,np.uint8)
+        icons[:,8:20,10:21] = (164,82,25)
+        icons[1,13,14,2] += 1
+        icons[2,13,14,2] += 12
+        index = pooled_icon_vectors(icons[:,8:24,4:28])
+        rounded_aliases.cache_clear()
+        self.addCleanup(rounded_aliases.cache_clear)
+        with patch('recognition.artwork_groups',return_value=(np.arange(3),[['A'],['B'],['C']])), \
+                patch('recognition.pooled_icon_index',return_value=index), \
+                patch('recognition.icon_index',return_value=([],icons,None)):
+            # The shortlist missed B. It must still tie A, even if the
+            # dissimilar C was returned as the runner-up.
+            scores = ranked_icons([0,2],np.array([.999,.8]))
+            self.assertEqual(scores,{'A':.999,'B':.999,'C':.8})
+
+    def test_aspect_fit_only_on_unanswered_cards(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76,74,3),np.uint8)
+        with patch('recognition.icon_scores',return_value={}), \
+                patch('recognition.registered_icons',return_value={'A':.98,'B':.89}), \
+                patch('recognition.aspect_check',side_effect=AssertionError('unnecessary retry')):
+            self.assertEqual(identify_icon(tile),('A',()))
+
+    def test_reduced_inventory_fit_only_suggests(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((51, 99, 3), np.uint8)
+        with patch('recognition.icon_scores', return_value={}), \
+                patch('recognition.registered_icons', return_value={'A':.93, 'B':.86}), \
+                patch('recognition.aspect_check', return_value=({'A':.99}, True)), \
+                patch('recognition.central_icon_scores', return_value={}):
+            self.assertEqual(identify_icon(tile), ('', ('A', 'B')))
+
+    def test_aspect_options_preserve_order_for_crop_retry(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76,74,3),np.uint8)
+        with patch('recognition.icon_scores',return_value={}), \
+                patch('recognition.registered_icons',return_value={'A':.91,'B':.90}), \
+                patch('recognition.aspect_check',return_value=({'C':.998,'A':.96},False)), \
+                patch('recognition.central_icon_scores',return_value={}):
+            self.assertEqual(identify_icon(tile,mail=True),('',('A','B','C')))
 
     def test_extra_suggestions_cannot_set_a_price(self):
         from unittest.mock import patch

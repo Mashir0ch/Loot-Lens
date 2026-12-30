@@ -227,9 +227,10 @@ def resampled(data, indices, limit):
                        outcome='correct' if qty==meta['expected'] else 'wrong' if qty else 'miss')
 
 
-def scene(data, ids, view, serial, font=None):
+def scene(data, ids, view, serial, font=None, *, stretched=False):
     """One labelled screenshot. Its DPI and crop variants stay in the same split."""
     rng = random.Random(digest(f'scene-v1/{serial}/{view}'))
+    distortion = random.Random(digest(f'proportions-v1/{serial}/{view}')) if stretched else None
     mail = view == 'mail'
     if mail:
         layout = [(i,0,1,1) for i in range(5)] + [(0,1,1,1)]
@@ -250,6 +251,8 @@ def scene(data, ids, view, serial, font=None):
         i = ids[j]
         name = data.names[i]
         quantity = QUANTITIES[(serial*5+j) % len(QUANTITIES)]
+        if stretched:
+            quantity = (27,47,65,80,12,2,5,6,34,115)[(serial*3+j)%10]
         x,y = 8+col*(79 if mail else 74), 8+row*(81 if mail else 76)
         w,h = cols*74, rows*76
         tile = Image.new('RGB',(w,h),BACKGROUND)
@@ -260,9 +263,17 @@ def scene(data, ids, view, serial, font=None):
             ah //= 2
         if mail and art.height > 1.5*art.width:
             aw //= 2
+        dx,dy = rng.randint(-2,2),0
+        if stretched:
+            ratio = distortion.choice((.75,.83,1.18,1.33))
+            aw,ah = round(aw*min(1,ratio)),round(ah/max(1,ratio))
+            dx,dy = distortion.randint(-4,4),distortion.randint(-4,4)
         sprite = art.resize((aw,ah))
-        tile.paste(sprite, ((w-aw)//2+rng.randint(-2,2), (h-ah)//2),
-                   sprite.getchannel('A'))
+        tile.paste(sprite, ((w-aw)//2+dx, (h-ah)//2+dy), sprite.getchannel('A'))
+        if stretched:
+            brightness = distortion.uniform(.72,1.15)
+            rgb = (np.asarray(tile,dtype=float)-33)*brightness+33
+            tile = Image.fromarray(rgb.round().clip(0,255).astype('uint8'))
         if not mail:
             draw = ImageDraw.Draw(tile)
             draw.line((0,0,0,h-1),'black')
@@ -305,6 +316,21 @@ def score_scan(stacks, expected):
     return fields, [stacks[j] for j in sorted(remaining)]
 
 
+def scan_variant(data, image, expected, view, serial, scale, trim):
+    pic = image.crop((trim,trim,image.width-trim,image.height-trim))
+    pic = pic.resize(tuple(round(d*scale) for d in pic.size))
+    boxes = [(i,name,q,((x-trim)*scale,(y-trim)*scale,w*scale,h*scale))
+             for i,name,q,(x,y,w,h) in expected]
+    start = time.perf_counter()
+    stacks = rec.scan(pic, {}, [])
+    ms = (time.perf_counter()-start)*1000
+    cards, extra = score_scan(stacks,boxes)
+    return dict(view=view, serial=serial, split=data.split[expected[0][0]], dpi=scale,
+                trim=trim, cards=cards, extra=len(extra),
+                extra_names=sum(bool(s.name) for s in extra),
+                extra_auto=sum(bool(s.name and s.qty) for s in extra), ms=round(ms,3))
+
+
 def scans(data, indices, view, limit, font):
     # Use a separate layout order within each split. Titled scenes emphasize
     # duplicate sprites, and no view of a held-out item goes into development.
@@ -316,18 +342,33 @@ def scans(data, indices, view, limit, font):
         ids = order[serial*count:(serial+1)*count]
         image,expected = scene(data,ids,view,serial,font)
         for scale,trim in ((.67,0),(.8,5),(1,0),(1.125,9),(1.5,4),(2,9)):
-            pic = image.crop((trim,trim,image.width-trim,image.height-trim))
-            pic = pic.resize(tuple(round(d*scale) for d in pic.size))
-            boxes = [(i,name,q,((x-trim)*scale,(y-trim)*scale,w*scale,h*scale))
-                     for i,name,q,(x,y,w,h) in expected]
-            start = time.perf_counter()
-            stacks = rec.scan(pic, {}, [])
-            ms = (time.perf_counter()-start)*1000
-            cards, extra = score_scan(stacks,boxes)
-            yield dict(view=view, serial=serial, split=data.split[ids[0]], dpi=scale,
-                       trim=trim, cards=cards, extra=len(extra),
-                       extra_names=sum(bool(s.name) for s in extra),
-                       extra_auto=sum(bool(s.name and s.qty) for s in extra), ms=round(ms,3))
+            yield scan_variant(data,image,expected,view,serial,scale,trim)
+
+
+def stretched_scans(data, indices, limit):
+    """Separate full-frame stress set with no reused standard screenshot items."""
+    standard = sorted(indices, key=lambda i:digest(f'screen-v1/{i}'))
+    titles = sorted(standard, key=lambda i:len(data.aliases[i])==1)
+    used = set()
+
+    def keys(i):
+        return (data.ids[i], rec.norm(data.names[i]), data.icons[i].tobytes())
+
+    for i in standard[:12*7]+titles[:12*3]:
+        used.update(keys(i))
+    order = []
+    for i in sorted(indices,key=lambda i:digest(f'proportions-v1/{data.ids[i]}')):
+        labels = keys(i)
+        if used.isdisjoint(labels):
+            order.append(i)
+            used.update(labels)
+    for serial in range(min(limit, len(order)//13)):
+        for view, offset, count in (('mail',0,6),('inventory',6,7)):
+            first = serial*13+offset
+            ids = order[first:first+count]
+            image, expected = scene(data,ids,view,serial,stretched=True)
+            for scale,trim in ((.67,0),(.9,7),(1.25,3),(1.75,9)):
+                yield scan_variant(data,image,expected,view,serial,scale,trim)
 
 
 def counts():
@@ -415,7 +456,7 @@ def scan_stats(row):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', choices=['icons','stress','inventory','mail','titles',
-                                         'counts','overlay','negatives','resampled'])
+                                         'counts','overlay','negatives','resampled','stretched'])
     parser.add_argument('--split', choices=['dev','holdout','all'], default='dev')
     parser.add_argument('--source', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path)
@@ -426,7 +467,7 @@ def main():
         parser.error('--limit must be positive')
     if args.suite=='titles' and not args.font:
         parser.error('titles requires --font')
-    if args.suite in ('inventory','mail','titles','resampled') and args.split=='all':
+    if args.suite in ('inventory','mail','titles','resampled','stretched') and args.split=='all':
         parser.error('run each split separately to keep screenshots independent')
     rec.cv.setNumThreads(1)
     if args.suite=='counts':
@@ -436,6 +477,8 @@ def main():
         indices = [i for i,split in enumerate(data.split) if args.split in (split,'all')]
         if args.suite=='negatives':
             rows = negatives(data,indices,args.limit or 400)
+        elif args.suite=='stretched':
+            rows = stretched_scans(data,indices,args.limit or 8)
         elif args.suite=='resampled':
             rows = resampled(data,indices,args.limit or 1400)
         elif args.suite in ('icons','stress','overlay'):

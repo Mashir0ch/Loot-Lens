@@ -457,9 +457,63 @@ def cropped_grid(im, gray):
     return boxes,dy
 
 
+def paired_locks(gray):
+    """Two padlocks under one short card, even after the stripes blur."""
+    if not gray.size:
+        return False
+    for cell in np.array_split(gray,2,axis=1):
+        a = cv.resize(cell,(32,32),interpolation=cv.INTER_AREA).astype(float)
+        background = np.hstack((a[5:27,3:10],a[5:27,22:29]))
+        level = background.mean()
+        if (background.std()>12 or a[16:19,14:18].mean()<level+30 or
+                a[11:16,13:19].max()<level+18 or a[22:26,12:20].mean()>level+10):
+            return False
+    return True
+
+
+def mixed_card_row(gray):
+    """Recover a strip of wide items from rarity bars and the locks below."""
+    h,w = gray.shape
+    if not (60<=h<=420 and w>2*h and w<2400):
+        return
+    # A bar stops just before each slot edge. Fit the centres of several
+    # equal-width bars, never the distance between two dark interior pixels.
+    bright = cv.morphologyEx(gray,cv.MORPH_TOPHAT,np.ones((7,1),np.uint8))
+    lines = ((bright>17)&(gray>60)).astype(np.uint8)
+    lines = cv.morphologyEx(lines,cv.MORPH_OPEN,np.ones((1,max(25,round(h*.55))),np.uint8))
+    stats = cv.connectedComponentsWithStats(lines)[2][1:]
+    bars = sorted((x+(width-1)/2,y+height,width) for x,y,width,height,_ in stats.tolist()
+                  if .63*h<=width<=h and height<=5 and y>.32*h)
+    if not 3<=len(bars)<=16:
+        return
+    centres,ends,widths = np.array(bars).T
+    pitch = (centres[-1]-centres[0])/(len(bars)-1)
+    if (np.max(abs(np.diff(centres)-pitch))>.05*pitch or
+            np.any(abs(widths/pitch-.94)>.06)):
+        return
+    edges = [round(centres[0]+(i-.5)*pitch) for i in range(len(bars)+1)]
+    if not (0<=edges[0]<.25*pitch and 0<=w-edges[-1]<.25*pitch):
+        return
+    step = pitch*38/74
+    bottom = round(max(ends))
+    top = round(bottom-2*step)
+    if not 0<=top<.45*step or abs(bottom-min(ends)-step)>.07*step:
+        return
+    boxes = []
+    for left,right,end in zip(edges,edges[1:],ends):
+        end = int(end)
+        if end<bottom-.5*step:
+            if abs(bottom-end-step)>.07*step or not paired_locks(gray[end:bottom,left:right]):
+                return
+        elif bottom-end>.06*step:
+            return
+        boxes.append((left,top,right-left,end-top))
+    return boxes,step
+
+
 def inventory_panels(im, gray):
     """Locate independent inventory grids, including panels inside a larger capture."""
-    crop = cropped_grid(im,gray)
+    crop = cropped_grid(im,gray) or mixed_card_row(gray)
     if crop:
         yield crop
         return
@@ -1111,7 +1165,7 @@ def blurred_counters(mail, reduced):
             for ref in raster_templates(mail)]
 
 
-def anchored_count(img, mail, size, cut=0):
+def anchored_count(img, mail, size, cut=0, *, inner=False):
     """Verify an entire counter at its expected baseline and right margin.
 
     A loop on a digit can match x better than the actual prefix in a small
@@ -1121,16 +1175,26 @@ def anchored_count(img, mail, size, cut=0):
     if size<40 or img is None:
         return
     refs = [ref[cut:] for ref in blurred_counters(mail,size<65)]
-    scores = cv.matchTemplate(img,refs[-1],cv.TM_CCOEFF_NORMED)
+    if inner:
+        # The first digit starts only eight pixels after the mail x.
+        # Its left stroke can fill the template's right border at low DPI.
+        # Match the interior of the cross on the same baseline as the digits.
+        scores = cv.matchTemplate(img[6:,1:],refs[-1][8:24,1:16],cv.TM_CCOEFF_NORMED)
+    else:
+        scores = cv.matchTemplate(img,refs[-1],cv.TM_CCOEFF_NORMED)
     matches = []
     for length in (range(1,7) if mail else (7,)):
         # Positions in twice the native UI resolution, including padding.
         x0 = img.shape[1]-(30+18*length if mail else 22)
+        if inner:
+            x0 -= 2
         area = scores[7+cut:18+cut,max(0,x0-5):x0+6]
         if not area.size or x0<5:
             continue
         _,anchor,_,(dx,dy) = cv.minMaxLoc(area)
         if anchor<(.55 if mail and length>=2 else .79):
+            continue
+        if inner and (length<2 or anchor<.84):
             continue
         x,y = x0-5+dx,7+cut+dy
         digits = []
@@ -1164,6 +1228,8 @@ def anchored_count(img, mail, size, cut=0):
         else:
             complete = mail
         if not complete or not digits:
+            continue
+        if inner and (min(confidence)<.79 or min(gaps)<.05):
             continue
         if len(digits)==1 and (min(confidence)<.86 or min(gaps)<.1):
             continue
@@ -1201,7 +1267,14 @@ def counter_fallback(tile, unit, img):
         return
     if mail:
         if size<65:
-            return reduced_mail_count(tile,size)
+            value = reduced_mail_count(tile,size)
+            if value:
+                return value
+        value = anchored_count(img,True,size,inner=True)
+        if value:
+            contrast = counter_pixels(tile,None,local='absolute')
+            if value==anchored_count(contrast,True,size,inner=True):
+                return value
         return
     return contrast_count(tile,unit,img,soft if size<65 else None)
 
@@ -1220,6 +1293,53 @@ def reduced_mail_count(tile,size):
     cut = anchored_count(soft,True,size,cut=6)
     if cut and cut>=10 and cut==anchored_count(soft,True,size,cut=8):
         return cut
+
+
+def same_pitch_count(img,unit):
+    """Verify the entire inventory run without moving individual digits."""
+    if img is None:
+        return
+    refs = blurred_counters(False,unit<65)
+    right = img.shape[1]-22
+    marks = cv.matchTemplate(img,refs[-1],cv.TM_CCOEFF_NORMED)
+    rows,cols = np.where(marks[6:19,right-4:right+5]>=.79)
+    if not len(rows):
+        return
+    scores = np.stack([cv.matchTemplate(img,ref,cv.TM_CCOEFF_NORMED)
+                       for ref in refs[:-1]],axis=2)
+    matches = set()
+    for y,x in zip(rows+6,cols+right-4):
+        values = []
+        digits = ''
+        # The x and all digits must fit one offset. Also require a
+        # clear end to the run, or the leading digit may have been lost.
+        for left in range(x-18,-1,-16):
+            rated = scores[y,left]
+            d = rated.argmax()
+            best = rated[d]
+            if best<.54 or img[y+3:y+19,left+4:left+14].max()<50:
+                if len(digits)>1 and digits[0]!='0' and np.mean(values)>=.82:
+                    matches.add(int(digits))
+                break
+            if best<.76 or best-np.partition(rated,-2)[-2]<.05:
+                break
+            digits = str(d)+digits
+            values.append(best)
+    if len(matches)==1:
+        return matches.pop()
+
+
+def joint_count(tile,unit,img,soft,relative,absolute):
+    # Two contrast filters can make the same mistake. Require independent
+    # support on the original colour image too.
+    if soft is None:
+        soft = counter_pixels(tile,unit,chroma=.5)
+    raw = {same_pitch_count(pic,unit) for pic in (img,soft)}-{None}
+    if len(raw)!=1:
+        return
+    local = {same_pitch_count(pic,unit) for pic in (relative,absolute)}-{None}
+    if raw==local:
+        return raw.pop()
 
 
 def contrast_count(tile,unit,img,soft):
@@ -1242,6 +1362,9 @@ def contrast_count(tile,unit,img,soft):
             if (proposed==anchored_count(pic,False,unit,cut=6) and
                     proposed==anchored_count(pic,False,unit,cut=8)):
                 return proposed
+    checked = joint_count(tile,unit,img,soft,relative,absolute)
+    if checked and (not proposed or checked==proposed):
+        return checked
 
 
 def raster_count(tile,unit=None):
@@ -1555,12 +1678,14 @@ def icon_scores(tile, titled):
     if length < 100:
         return {}
     target /= length
-    selected = icons[top]
+    selected = icons[top].reshape(len(top),-1,3)
+    y,x = np.nonzero(keep)
+    offsets = (y+7)*32+x+3
     best = np.zeros(len(top),np.float32)
     for dy in (-1,0,1):
         for dx in (-1,0,1):
-            area = selected[:,7+dy:25+dy,3+dx:29+dx]
-            data = area[:,keep].reshape(len(top),-1).astype(np.float32)-33
+            area = np.take(selected,offsets+32*dy+dx,axis=1)
+            data = area.reshape(len(top),-1).astype(np.float32)-33
             scores = np.einsum('ij,j->i',data,target)/np.maximum(np.sqrt(np.einsum('ij,ij->i',data,data)),1)
             np.maximum(best,scores,out=best)
     ranked = {}
@@ -1768,6 +1893,148 @@ def registered_icons(tile, mail=False, titled=False):
     return ranked
 
 
+@lru_cache(maxsize=4096)
+def rounded_aliases(key):
+    """Some exports of the same art differ by one RGB level after scaling."""
+    unique,aliases = artwork_groups()
+    index = pooled_icon_index(False)
+    rough = np.einsum('ij,j->i',index,index[np.searchsorted(unique,key)])
+    refs = icon_index()[1]
+    labels = list(aliases[key])
+    for other in unique[rough>.998]:
+        if other!=key and cv.norm(refs[key],refs[other],cv.NORM_INF)<=1:
+            labels.extend(n for n in aliases[other] if n not in labels)
+    return tuple(labels)
+
+
+def ranked_icons(keys,scores):
+    aliases = artwork_groups()[1]
+    best = scores.argmax()
+    ranked = {}
+    for i,(key,value) in enumerate(zip(keys,scores)):
+        for name in rounded_aliases(int(key)) if i==best else aliases[key]:
+            ranked[name] = max(ranked.get(name,0),value)
+    return ranked
+
+
+@lru_cache(maxsize=2)
+def aspect_poses(mail):
+    scales = (.52,.59,.66,.73) if mail else (.82,.91,1,1.09)
+    offsets = (-2.4,0,2.4)
+    poses = np.float32([(x*s,y*s,s*min(1,k),s/max(1,k)) for y in offsets for x in offsets
+                        for s in scales for k in (.8,1,1.25)])
+    dx,dy,kx,ky = poses.T[:,:,None]
+    y,x = np.mgrid[8:24,4:28].astype(np.float32).reshape(2,1,-1)-15.5
+    return poses,cv.convertMaps(31.5+2*(dx+kx*x),31.5+2*(dy+ky*y),cv.CV_16SC2)
+
+
+def aspect_shortlist(pic,mail):
+    poses,maps = aspect_poses(mail)
+    patches = cv.remap(pic,*maps,cv.INTER_LINEAR)
+    vectors = pooled_icon_vectors(patches.reshape(len(poses),-1,24,3))
+    scores = vectors @ pooled_icon_index(False).T
+    count = min(14,scores.shape[1])
+    top = np.argpartition(scores.max(0),-count)[-count:]
+    return artwork_groups()[0][top],poses[scores[:,top].argmax(0)]
+
+
+@lru_cache(maxsize=1)
+def icon_coordinates():
+    return np.mgrid[2:30,2:30].astype(np.float32).reshape(2,1,-1)-15.5
+
+
+def aspect_check(tile,mail):
+    """Verify the shortlist by fitting width and height independently.
+
+    Align on luminance, then compare edges and RGB separately. A neutral
+    silhouette alone cannot tell a recoloured variant from the original.
+    """
+    mode = cv.INTER_AREA if len(tile)>=64 else cv.INTER_LINEAR
+    pic = cv.GaussianBlur(cv.resize(tile,(64,64),interpolation=mode),(3,3),.48)
+    keys,poses = aspect_shortlist(pic,mail)
+    refs = icon_index()[1][keys].reshape(-1,32,3)
+    gray = cv.cvtColor(refs,cv.COLOR_RGB2GRAY).astype(np.float32)
+    smooth = cv.GaussianBlur(gray,(5,5),.64)
+    sigma = .76 if mail else 1.18
+    light = cv.cvtColor(pic,cv.COLOR_RGB2GRAY).astype(np.float32)
+    image = cv.GaussianBlur(light,(7,7),sigma)
+    y,x = icon_coordinates()
+    tall = len(tile)>1.35*tile.shape[1]
+
+    def interior(data):
+        # Ignore the seams between adjacent reference images.
+        return data.reshape(-1,32,32)[:,2:30,2:30].reshape(len(keys),-1)
+
+    def derivatives(data):
+        return cv.Sobel(data,-1,1,0,scale=.25),cv.Sobel(data,-1,0,1,scale=.25)
+
+    def dot(a,b):
+        return np.einsum('ij,ij->i',a,b)
+
+    def cosine(a,b):
+        return dot(a,b)/np.sqrt(np.maximum(dot(a,a)*dot(b,b),1))
+
+    reference = interior(smooth)
+    fields = cv.merge((image,*derivatives(image)))
+    for step in range(7):
+        dx,dy,kx,ky = poses.T[:,:,None]
+        u,v = kx*x+dx,ky*y+dy
+        visible = (abs(u)<14.45)&(abs(v)<14.45)
+        if not step or tall:
+            visible &= visible_art(u,v,mail,False,tall)
+        elif mail:
+            visible &= (v<6.45)|(u<-9)
+        else:
+            visible &= ((v>-7.1)|((u<-6)&(v>-11)))&(v<9.5)
+        mask = visible.astype(np.float32)
+        u,v = 2*u+31.5,2*v+31.5
+        query,ix,iy = cv.split(cv.remap(fields,u,v,cv.INTER_LINEAR))
+        ix *= mask
+        iy *= mask
+        count = mask.sum(1).clip(1)
+        if step==6:
+            break
+        ref = (reference-(dot(reference,mask)/count)[:,None])*mask
+        target = (query-(dot(query,mask)/count)[:,None])*mask
+        gain = (dot(ref,target)/np.maximum(dot(ref,ref),1)).clip(.5,1.5)
+        jac = np.stack((ix,iy,ix*x,iy*y),axis=1)
+        hessian = jac@jac.transpose(0,2,1)
+        rhs = jac@(ref*gain[:,None]-target)[:,:,None]
+        hessian[:,range(4),range(4)] += 70
+        # Penalize unequal scales on thin objects where only one dimension
+        # is constrained. Solve the coupled system, not two independent fits.
+        weight = .01*(hessian[:,2,2]+hessian[:,3,3])
+        hessian[:,2,2] += weight
+        hessian[:,3,3] += weight
+        hessian[:,2,3] -= weight
+        hessian[:,3,2] -= weight
+        change = weight*(poses[:,2]-poses[:,3])
+        rhs[:,2,0] -= change
+        rhs[:,3,0] += change
+        delta = np.linalg.solve(hessian,rhs)[:,:,0]
+        poses += delta.clip([-.95,-.95,-.08,-.08],[.95,.95,.08,.08])
+        poses[:,2:] = poses[:,2:].clip(*((.33,.81) if mail else (.55,1.18)))
+
+    gx,gy = derivatives(smooth)
+    edges = cosine(np.hstack((interior(gx)*mask,interior(gy)*mask)),
+                   np.hstack((ix*kx,iy*ky)))
+    rgb = cv.GaussianBlur(refs.astype(np.float32),(5,5),.64)
+    rgb = rgb.reshape(-1,32,32,3)[:,2:30,2:30].reshape(len(keys),-1,3)
+    sample = cv.remap(cv.GaussianBlur(pic.astype(np.float32),(7,7),sigma),u,v,cv.INTER_LINEAR)
+
+    def colors(a,center):
+        mean = np.einsum('ijk,ij->ik',a,mask)[:,None]/count[:,None,None] if center else 33
+        return ((a-mean)*mask[:,:,None]).reshape(len(keys),-1)
+
+    contrast = cosine(colors(rgb,True),colors(sample,True))
+    colour = cosine(colors(rgb,False),colors(sample,False))
+    blend = .50*contrast + .40*edges + .10*colour
+    best = blend.argmax()
+    agreement = (best==edges.argmax()==contrast.argmax() and
+                 min(edges[best],contrast[best])>=.965)
+    return ranked_icons(keys,blend),agreement
+
+
 def identify_icon(tile, titled=False, mail=False):
     standard = icon_scores(tile,titled)
     aligned = registered_icons(tile,mail,titled)
@@ -1790,6 +2057,19 @@ def identify_icon(tile, titled=False, mail=False):
         return full, ()
     if full==detail and quality>=.935 and margin>=.03 and score>=.935 and gap>=.025:
         return full, ()
+    # Only revisit an unanswered card. The ordinary fit must already
+    # favour the same item with a clear lead. Never break ties by stretching.
+    checked = {}
+    if not titled and aligned and quality<.965 and (score<.94 or full==detail):
+        checked,agreement = aspect_check(tile,mail)
+        candidate,fit,lead = winner(checked)
+        # At reduced inventory pitch a broken first digit can survive OCR.
+        # Keep the new match as an option instead of pricing an unsafe pair.
+        reliable_size = mail or min(tile.shape[:2])>=60
+        if (reliable_size and agreement and fit>=.965 and lead>=.03 and
+                margin>=required and detail==candidate):
+            return candidate, ()
+
     # Keep manual suggestions from each view. A strong tie in the
     # fitted view should not displace a useful alternative in the others.
     # This extra search can never assign a price by itself.
@@ -1812,7 +2092,14 @@ def identify_icon(tile, titled=False, mail=False):
     include(standard,.09 if score>=quality-.09 else .015)
     if not titled and quality<.965:
         include(central_icon_scores(tile,mail))
-    return '', tuple(sorted(suggestions,key=suggestions.get,reverse=True))
+    choices = sorted(suggestions,key=suggestions.get,reverse=True)
+    if checked:
+        # Preserve the first choice used by the one-pixel mail crop retry.
+        suggestions.clear()
+        include(checked,.05)
+        choices.extend(n for n in sorted(suggestions,key=suggestions.get,reverse=True)
+                       if n not in choices)
+    return '', tuple(choices)
 
 
 # Unit weight verified on the five gift cards. Do not extrapolate to other loot.
@@ -1878,7 +2165,14 @@ def timed_gift_shape(tile, gift):
     if w==74:
         return ((r>150)&(g>120)&(b<r-16))[14:28,26:48].mean()>.28
     if gift=='обычныйподарок':
-        return ((r>110)&(r>g+15)&(g>b+22))[7:30,40:90].sum()>8
+        def bow(r,g,b):
+            return ((r>110)&(r>g+15)&(g>b+22))[7:30,40:90].sum()>8
+        if bow(r,g,b):
+            return True
+        # The gold ribbon is only a few source pixels wide below 100% DPI.
+        return len(tile)<76 and all(
+            bow(*cv.resize(tile,(w,76),interpolation=mode).astype(float).transpose(2,0,1))
+            for mode in (cv.INTER_CUBIC,cv.INTER_LANCZOS4))
     return ((r>g+10)&(g>b+10))[26:49,39:110].mean()>.78
 
 
@@ -2277,6 +2571,43 @@ def gift_ribbon(tile,hint):
             and np.mean((stripe>.05)&(stripe<.55))>.75)
 
 
+def short_gift_shape(tile,hint):
+    """Corroborate paper bags and low boxes without relying on colour alone."""
+    a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(np.int16)
+    art = np.max(abs(a-np.median(a[4:10,8:66],axis=(0,1))),axis=2)>13
+    centre = art[:,15:59]
+    if hint=='Скромный подарок':
+        # Irregular, tall folded paper sack with a warm opening.
+        r,g,b = a[18:30,20:53].transpose(2,0,1)
+        return (centre[10:15].mean()<.1 and centre[20:25].mean()>.4 and
+                centre[36:50].mean()>.7 and ((r>95)&(r>g+12)&(g>b+15)).sum()>60)
+    if hint not in ('Обычный подарок','Маленький подарок'):
+        return False
+    if centre[12:25].mean()>.1 or centre[50:55].mean()>.1 or centre[32:42].mean()<.5:
+        return False
+    # The blue parcel has a gold bow above the lid, the brown one a seam.
+    r,g,b = a[23:32,23:51].transpose(2,0,1)
+    if hint=='Обычный подарок':
+        return ((r>g+6)&(g>b+12)&(r>65)).sum()>=3
+    return centre[33:41,:5].mean()<.25 and centre[33:41,-5:].mean()<.25
+
+
+def short_gift_set(im,hints):
+    # A small bow can vanish during resampling. In a repeated run accept
+    # only nearly identical artwork with the same colour hint. Exclude text.
+    confirmed = {}
+    pending = []
+    for (x,y,w,h),hint in hints.items():
+        tile = im[y:y+h,x:x+w]
+        art = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA)[10:55,7:67]
+        if short_gift_shape(tile,hint):
+            confirmed.setdefault(hint,[]).append(art)
+        else:
+            pending.append((hint,art))
+    return all(any(cv.absdiff(art,ref).mean()<3 for ref in confirmed.get(hint,()))
+               for hint,art in pending)
+
+
 def mail_gift(tile):
     # Small centred mail icons have a different scale from inventory artwork.
     a = cv.resize(tile,(74,76),interpolation=cv.INTER_AREA).astype(float)
@@ -2614,11 +2945,13 @@ def scan(image, prices, samples, single=False, grid=None):
         # Three colours of unrelated crates can satisfy the colour tests.
         # For a pair require independent shape evidence on both gifts.
         ribbons = {hint for (x,y,w,h),hint in hints.items()
-                   if gift_ribbon(im[y:y+h,x:x+w],hint)}
+                   if len(hints)==2 and gift_ribbon(im[y:y+h,x:x+w],hint)}
         kinds = set(hints.values())-{None}
         gift_set = (len(ribbons)==2 and len(hints)==2) or (
                     len(kinds)>=3 and sum(bool(h) for h in hints.values())>=.8*len(hints)
                     and bool(kinds & {'Большой подарок','Огромный подарок'}))
+        if kinds=={'Обычный подарок','Маленький подарок','Скромный подарок'}:
+            gift_set = short_gift_set(im,hints)
         if not (single or grid or mail or panels):
             boxes = [box for box in boxes if not inventory_toolbar(im, box, boxes)]
             boxes = [box for box in boxes if not side_panel(im, box, boxes)]
@@ -2711,6 +3044,7 @@ def scan(image, prices, samples, single=False, grid=None):
                 lines = read(api, tile, PSM.SPARSE_TEXT).splitlines()
                 qty = qty or number(' '.join(line for line in lines if norm(line) not in catalog))
                 clipped = False
+                light = None
                 if not name and (h >= 90 or h>unit*1.65 or clipped_title):
                     # Lift neutral title text off the item artwork beneath it.
                     title_height = unit*2 if clipped_title else h
@@ -2729,6 +3063,15 @@ def scan(image, prices, samples, single=False, grid=None):
                     method = 'Название'
                 if not name and (h >= 90 or h>unit*1.65):
                     name = retry_card_title(tile, api, titles, clipped)
+                if not name and titled and light is not None and unit>=65 and np.percentile(light,95)<200:
+                    # Dim, enlarged cards can have the same low contrast as
+                    # reduced ones. Only accept an exact, unambiguous title.
+                    faint = np.clip((light-105)*3+110,0,255).astype(np.uint8)
+                    key = norm(read(api,np.repeat(faint[:,:,None],3,axis=2)))
+                    if len(key)>=6:
+                        name = titles.full(key,clipped or (light[:,-max(2,w//25):]>105).any())
+                        if name:
+                            method = 'Название'
                 if not durability and not name and qty:
                     gift = gift_style(tile)
                     if gift:
@@ -2740,6 +3083,19 @@ def scan(image, prices, samples, single=False, grid=None):
                     method = 'Иконка' if name else 'Неизвестный предмет'
                 if not name:
                     name,method = titles.resolve(words,candidates,clipped)
+                    if not name and titled and candidates and light is not None:
+                        # A dark outline separates thin white letters from
+                        # equally bright artwork. Require an exact title
+                        # supported independently by the icon shortlist.
+                        ink = light.astype(np.uint8)
+                        size = 2*max(1,round(w/95))+1
+                        kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE,(size,size))
+                        outline = cv.subtract(ink,cv.erode(ink,kernel))
+                        line = cv.resize(outline,(320,46),interpolation=cv.INTER_CUBIC)
+                        key = norm(read(api,np.repeat(line[:,:,None],3,axis=2)))
+                        label = titles.full(key,clipped)
+                        if label and label in candidates:
+                            name,method = label,'Название и иконка'
                     if name:
                         candidates = ()
             if method == 'Иконка' and norm(name) == 'огромныйподарок':
@@ -2748,6 +3104,15 @@ def scan(image, prices, samples, single=False, grid=None):
                     candidates, name, method = (name,), '', 'Проверь подарок'
             if not mail and not durability and not clipped_title and norm(name) in GIFT_NAMES:
                 checked = checked or gift_quantity(tile, api, digits, norm(name) in {'большойподарок', 'огромныйподарок'}, counter=qty)
+                if not qty and not checked and unit<65 and titled:
+                    # Retry only after identifying a gift. Two resamplings
+                    # must agree on a complete counter before using it.
+                    resized = cv.resize(tile,(148,152),interpolation=cv.INTER_LINEAR)
+                    retry = inventory_quantity(resized,digits,76,True)
+                    if retry[0] and not retry[1]:
+                        other = cv.resize(tile,(148,152),interpolation=cv.INTER_CUBIC)
+                        if inventory_quantity(other,digits,76,True)==retry:
+                            qty = retry[0]
                 if not checked and qty in (None,4) and norm(name)=='скромныйподарок' and single_gift_counter(tile):
                     qty = 1
                     method += ' · По форме цифры'
