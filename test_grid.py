@@ -5,6 +5,37 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_reduced_cell_requires_full_grid_slot(self):
+        from recognition import complete_small_cell
+        shape = (120,168,3)
+        def intact(box,other=(57,4,53,55)):
+            return complete_small_cell(box,shape,[([box,other,(110,4,53,55)],54.6)])
+        self.assertTrue(intact((4,4,53,55)))
+        self.assertTrue(intact((4,4,106,55),(4,59,106,55)))
+        self.assertFalse(intact((0,4,53,55),(53,4,53,55)))
+        self.assertFalse(intact((4,4,50,55),(54,4,53,55)))
+        self.assertFalse(intact((4,4,53,55),(59,4,53,55)))
+        self.assertFalse(intact((4,4,53,55),(57,5,53,54)))
+
+    def test_small_cell_proof_before_count(self):
+        from unittest.mock import Mock, patch
+        from recognition import identify_icon
+        tile = np.zeros((55,53,3),np.uint8)
+        for projected,result in [({'A':.99,'B':.8},'A'),({'A':.99,'B':.97},''),({'B':.99},'')]:
+            def flexible(tile,mail,*,proof):
+                proof.update(projected)
+                return {'A':.99,'B':.8},True
+            confirm = Mock(return_value=False)
+            with patch('recognition.icon_scores',return_value={}), \
+                    patch('recognition.icon_index',return_value=(['A','B'],None,None)), \
+                    patch('recognition.aspect_check',side_effect=flexible), \
+                    patch('recognition.central_icon_scores',return_value={}):
+                name,_ = identify_icon(tile,aligned={'A':.93,'B':.8},
+                                       confirmed_counter=confirm,complete_cell=True)
+                self.assertEqual(name,result)
+                if result:
+                    confirm.assert_not_called()
+
     def test_local_inventory_evidence(self):
         from PIL import Image
         from recognition import ITEMS, ROOT, identify_icon

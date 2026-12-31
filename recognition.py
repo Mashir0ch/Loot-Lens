@@ -2446,7 +2446,26 @@ def aspect_check(tile,mail, *, proof=None, recover=True, contenders=()):
     return ranked_icons(keys,blend),agreement
 
 
-def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, aligned=None):
+def complete_small_cell(box, shape, panels):
+    """Confirm an interior slot using the panel pitch and a shared edge."""
+    x,y,w,h = box
+    if not (48<=min(w,h)<60 and min(x,y,shape[1]-x-w,shape[0]-y-h)>1):
+        return False
+    for cells,unit in panels:
+        if box not in cells or len(cells)<3:
+            continue
+        pitch = unit*74/76
+        if min(abs(w-pitch),abs(w-2*pitch))>1.5 or min(abs(h-unit),abs(h-2*unit))>1.5:
+            continue
+        for a,b,c,d in cells:
+            if ((a+c==x or x+w==a) and b==y and d==h or
+                    (b+d==y or y+h==b) and a==x and c==w):
+                return True
+    return False
+
+
+def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, aligned=None,
+                  complete_cell=False):
     standard = icon_scores(tile,titled)
     if aligned is None:
         aligned = registered_icons(tile,mail,titled)
@@ -2485,7 +2504,7 @@ def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, al
         return full, ()
     if full==detail and quality>=.935 and margin>=.03 and score>=.935 and gap>=.025:
         return full, ()
-    if (not titled and not mail and min(tile.shape[:2])>=60 and score<.94
+    if (not titled and not mail and (min(tile.shape[:2])>=60 or complete_cell) and score<.94
             and quality>=.965 and 0<margin<required):
         # A narrow rigid lead needs local evidence against every close rival.
         contenders = [detail]+[n for n,v in aligned.items() if n!=detail and quality-v<.03]
@@ -2502,6 +2521,13 @@ def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, al
         checked,agreement = aspect_check(tile,mail,proof=proof)
         candidate,fit,lead = winner(checked)
         if agreement and fit>=.965 and lead>=.03:
+            # For an intact reduced cell, require the same unique winner
+            # at fixed scale, with independent axes and on the visible tile.
+            if complete_cell and not mail and detail==candidate and score<.94:
+                projected,match,spread = winner(proof)
+                if (projected==candidate and min(fit,match)>=.985 and min(lead,spread)>=.05
+                        and icon_index()[0].count(candidate)==1):
+                    return candidate, ()
             reliable_size = mail or min(tile.shape[:2])>=60 or (
                 confirmed_counter() if callable(confirmed_counter) else confirmed_counter)
         else:
@@ -3680,7 +3706,8 @@ def scan(image, prices, samples, single=False, grid=None):
                     return not durable and value is not None and value>=10 and native_count(tile,unit)==value
                 mail_scores = registered_icons(tile,mail=True) if hint and gift_set else None
                 icon = identify_icon(tile,titled and not mail,mail=bool(mail),
-                                     confirmed_counter=confirm_small_counter,aligned=mail_scores)
+                                     confirmed_counter=confirm_small_counter,aligned=mail_scores,
+                                     complete_cell=complete_small_cell(box,im.shape,panels))
             if not mail:
                 qty,durability = reading or inventory_quantity(tile,digits,unit,bool(panels))
             if not name and (mail or (qty and not titled)):
