@@ -2757,7 +2757,7 @@ def clock_score(tile,w,h):
     return cv.matchTemplate(timer[-24:,-24:].astype(np.uint8),ring,cv.TM_CCOEFF_NORMED).max()
 
 
-def small_gift_title(tile,words,titles):
+def small_gift_title(tile,words,titles,*,clipped=False):
     """Corroborate the start of a damaged title with the box and its timer."""
     if not .88<tile.shape[1]/len(tile)<1.08 or clock_score(tile,148,152)<.45:
         return ''
@@ -2770,11 +2770,19 @@ def small_gift_title(tile,words,titles):
         key = 'большойподарок'
     else:
         return ''
-    if not any(word.startswith(key[:5]) and len(word)>=10 for word in words):
-        return ''
     if key.translate(titles.letters) in titles.extended:
         return ''
-    return titles.exact.get(key,'')
+    label = titles.exact.get(key,'')
+    if any(word.startswith(key[:5]) and len(word)>=10 for word in words):
+        return label
+    # A damaged initial can still leave the entire line legible. Require
+    # the catalogue to independently select the same timed, coloured box.
+    if label and not clipped:
+        full = [word for word in words if len(word)==len(key)
+                and sum(a!=b for a,b in zip(word,key))<=2]
+        if full and titles.resolve(full,(label,))[0]==label:
+            return label
+    return ''
 
 
 @lru_cache(maxsize=1)
@@ -3132,6 +3140,37 @@ def scaled_mail_number(tile):
         result += scores[0][1]
     if not result.startswith('0'):
         return int(result)
+
+
+def verify_mail_prefix(tile,qty):
+    """A soft mask can join × to a leading digit and leave only a suffix."""
+    h,w = tile.shape[:2]
+    band = tile[round(h*.70):round(h*.96),round(w*.06):round(w*.97)]
+    light = band.min(2)
+    neutral = np.ptp(band,axis=2)<42
+    soft = (light>95)&neutral
+    rows,cols = np.where(soft)
+    if not len(cols):
+        return qty
+    columns = np.unique(cols)
+    gaps = np.flatnonzero(np.diff(columns)>1)
+    if not len(gaps) or gaps[0]+1<=np.ptp(rows)+1:
+        return qty
+    # Verify the original stem reading, then require separate components
+    # in the stronger ink and independent recognition of the whole run.
+    if mail_digits(band,soft,None,stems_only=True)!=qty:
+        return qty
+    hard = (light>148)&neutral
+    columns = np.flatnonzero(hard.any(0))
+    runs = np.split(columns,np.flatnonzero(np.diff(columns)>1)+1)
+    if len(runs)<=len(str(qty))+1 or len(runs[0])>np.ptp(rows)+1:
+        return qty
+    value = raster_digits(counter_pixels(tile,None),True)
+    if (value and len(str(value))==len(runs)-1 and str(value).endswith(str(qty))
+            and (value==mail_digits(band,hard,None,stems_only=True)
+                 or value==scaled_mail_number(tile))):
+        return value
+    return qty
 
 
 def mail_count(tile, digits):
@@ -3895,6 +3934,8 @@ def scan(image, prices, samples, single=False, grid=None):
             if mail:
                 # Bind the row evidence by rectangle, never by item order.
                 qty,durability = mail.get(box),False
+                if name and qty:
+                    qty = verify_mail_prefix(tile,qty)
             if not (mail or durability or name or titled):
                 # Untitled timed cards need no full-tile OCR. The weight
                 # is still checked below, just as for a saved sample.
@@ -3942,7 +3983,7 @@ def scan(image, prices, samples, single=False, grid=None):
                         if name:
                             method = 'Название и иконка'
                     if not name and titled and unit<65 and not clipped_title:
-                        name = small_gift_title(tile,words,titles)
+                        name = small_gift_title(tile,words,titles,clipped=clipped)
                         if name:
                             method = 'Название и таймер'
                     if name:

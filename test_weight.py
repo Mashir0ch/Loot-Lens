@@ -6,6 +6,24 @@ from recognition import ROOT, grid_boxes, scan, signature
 
 
 class GiftWeightTest(unittest.TestCase):
+    def test_timed_gift_with_damaged_initial(self):
+        from recognition import small_gift_title, TitleIndex
+        red = np.full((85,82,3),(151,95,40),np.uint8)
+        green = np.full_like(red,(45,120,50))
+        names = ['Огромный подарок','Большой подарок']
+        titles = TitleIndex(names)
+        words = ['обромныйподдрок']
+        with patch('recognition.clock_score',return_value=.8):
+            self.assertEqual(small_gift_title(red,words,titles),names[0])
+            self.assertEqual(small_gift_title(green,['бопьшойподарок'],titles),names[1])
+            self.assertFalse(small_gift_title(green,words,titles))
+            self.assertFalse(small_gift_title(red,words,titles,clipped=True))
+            self.assertFalse(small_gift_title(red,['обромныйподд'],titles))
+            similar = TitleIndex(names+['Обромный подарок'])
+            self.assertFalse(small_gift_title(red,words,similar))
+        with patch('recognition.clock_score',return_value=0):
+            self.assertFalse(small_gift_title(red,words,titles))
+
     def test_bad_counter_on_learned_bag(self):
         with Image.open(ROOT/'tests/gift_row.png') as image:
             tiles = np.asarray(image)

@@ -19,6 +19,27 @@ def sample(q):
  return im
 
 class MailTest(unittest.TestCase):
+    def test_joined_mail_prefix_requires_independent_digits(self):
+        from recognition import verify_mail_prefix, mail_digits
+        from tools.ocr_benchmark import counter
+        from unittest.mock import patch
+        for qty in (1,4,11,14,41,44,141):
+            tile = Image.new('RGB',(74,76),(34,32,31))
+            counter(tile,qty,True)
+            image = Image.new('RGB',(408,170),'#111010')
+            image.paste(tile,(244,7))
+            tile = np.asarray(image.resize((424,177)))[7:86,254:330]
+            with self.subTest(qty=qty):
+                self.assertEqual(verify_mail_prefix(tile,qty),qty)
+                if qty==41:
+                    band = tile[55:76,5:74]
+                    mask = (band.min(2)>95)&(np.ptp(band,axis=2)<42)
+                    self.assertEqual(mail_digits(band,mask,None,stems_only=True),1)
+                    self.assertEqual(verify_mail_prefix(tile,1),41)
+                    with patch('recognition.raster_digits',return_value=None):
+                        self.assertEqual(verify_mail_prefix(tile,1),1)
+                    self.assertEqual(verify_mail_prefix(tile,4),4)
+
     def test_faint_crossbar_preserves_four_without_promoting_one(self):
         from recognition import mail_digits
         from unittest.mock import Mock, patch
