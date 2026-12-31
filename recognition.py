@@ -1627,7 +1627,15 @@ def native_layouts(unit,mail):
     return layouts
 
 
-def native_count(tile,unit):
+def glyph_edges(rows,h,w):
+    """Compare strokes on the captured grid without interpolating the tile."""
+    patch = rows.reshape(-1,h,w)
+    dx = np.diff(patch,axis=2).reshape(len(patch),-1)
+    dy = np.diff(patch,axis=1).reshape(len(patch),-1)
+    return centered_rows(np.concatenate((dx,dy),axis=1)).reshape(*rows.shape[:-1],-1)
+
+
+def native_count(tile,unit,*,edges=False):
     """Accept a complete small multi-digit run only at one shared pitch."""
     mail=unit is None
     u=round(len(tile) if mail else unit)
@@ -1636,12 +1644,31 @@ def native_count(tile,unit):
     scores=[]
     levels=[]
     light=tile.min(2).astype(np.float32)
+    positions = None
+    independent = []
     for x,y,ref in native_layouts(u,mail):
         if x.min() < -light.shape[1]:
             break
         patch=light[y[:,:,None],x[:,None,:]].reshape(len(x),-1)
         score=np.einsum('ijk,ik->ij',ref,centered_rows(patch))
         score[patch.std(-1)<12]=0
+        if edges:
+            if positions is not None:
+                independent.append(score.max(0))
+                score,patch,ref = score[positions],patch[positions],ref[positions]
+            h,w = y.shape[1],x.shape[1]
+            shape = np.einsum('ijk,ik->ij',glyph_edges(ref,h,w),glyph_edges(patch,h,w))
+            if not scores:
+                # A brightness gradient may mask the short ×. Only keep
+                # offsets supported by both its edges and luminance.
+                positions = (score[:,0]>=.65)&(shape[:,0]>=.80)
+                if not positions.any():
+                    return
+                score,patch = shape[positions],patch[positions]
+            else:
+                # Require the same digit from its strokes and brightness.
+                shape[shape.argmax(1)!=score.argmax(1)] = 0
+                score = np.minimum(score,shape)
         scores.append(score)
         levels.append(patch)
         if not mail and len(scores)==1 and score.max()<.80:
@@ -1662,9 +1689,18 @@ def native_count(tile,unit):
         if not mail and (scores[n+1][j].max()>.4 or
                          (levels[n+1][j]>125).mean()>.15):
             continue
+        if edges and (levels[n+1][j].std()>18 or values[j].min()<.80):
+            continue
         run=digits[j]
         if (values[j]-np.partition(run,-2,axis=-1)[:,-2]).min()<.04:
             continue
+        if edges:
+            # Check each digit again without the phase imposed by the ×.
+            best = np.stack(independent[:n])
+            if not np.array_equal(best.argmax(1),run.argmax(1)):
+                continue
+            if best.max(1).min()<.85 or (best.max(1)-np.partition(best,-2,axis=1)[:,-2]).min()<.068:
+                continue
         text=''.join(str(k) for k in run.argmax(-1)[::-1])
         if not text.startswith('0'):
             readings.add(int(text))
@@ -3649,6 +3685,12 @@ def scan(image, prices, samples, single=False, grid=None):
                 # when the category divider fades. Only fill missing counts.
                 qty = half_pitch_counter(tile)
             if name and not mail and (not qty or durability):
+                if not qty and 45<=unit<=68:
+                    # Measure the pitch again from both sides of this box.
+                    ux = w*76/(148 if w>1.5*unit else 74)
+                    uy = h/(2 if h>1.5*unit else 1)
+                    if max(abs(ux-unit),abs(uy-unit))<=2:
+                        qty = native_count(tile,(ux+uy)/2,edges=True)
                 verified = intact_stack_counter(tile,unit)
                 if verified is not None:
                     qty,durability = verified

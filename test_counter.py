@@ -12,6 +12,27 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_reduced_counter_on_bright_stripe(self):
+        from recognition import native_count
+        from tools.ocr_benchmark import counter
+        from PIL import ImageDraw
+        for scale in (.67,.72,.8,.86):
+            for q in (None,1,2,12,47,119):
+                t = Image.new('RGB',(148,152),(34,32,31))
+                ImageDraw.Draw(t).rectangle((134,4,145,11),fill=(118,118,118))
+                if q:
+                    counter(t,q,False)
+                a = np.asarray(t.resize(tuple(round(v*scale) for v in t.size)))
+                with self.subTest(scale=scale,q=q):
+                    self.assertEqual(native_count(a,round(76*scale),edges=True),
+                                     q if q and q>=10 else None)
+        with Image.open(FIXTURES/'slot-labels.png') as sheet:
+            for i in (0,1):
+                t = sheet.crop((74*i,0,74*(i+1),76))
+                for h in (49,51,57,61,65):
+                    a = np.asarray(t.resize((round(74*h/76),h)))
+                    self.assertIsNone(native_count(a,h,edges=True))
+
     def test_intact_counter_overrides_false_percent_after_identification(self):
         from unittest.mock import patch
         from recognition import intact_stack_counter, icon_index, ITEMS

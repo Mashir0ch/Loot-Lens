@@ -1,4 +1,4 @@
-name: PoligonLoot 2.45
+name: PoligonLoot 2.46
 on:
   push:
     branches: [main]
@@ -17,20 +17,20 @@ jobs:
           set -eu
           git fetch --depth=1 --filter=blob:none origin downloads
           git worktree add --detach --no-checkout ../dist FETCH_HEAD
-          git -C ../dist sparse-checkout set v2.44 v2.45
+          git -C ../dist sparse-checkout set v2.45 v2.46
           git -C ../dist checkout
           cd ../dist
-          test "$(cat latest.txt)" = v2.44
-          (cd v2.44 && sha256sum -c SHA256SUMS.txt)
-          python -m zipfile -e v2.44/Loot-Lens.zip .
+          test "$(cat latest.txt)" = v2.45
+          (cd v2.45 && sha256sum -c SHA256SUMS.txt)
+          python -m zipfile -e v2.45/Loot-Lens.zip .
           cd -
           python - <<'PY'
           from pathlib import Path
           for name in ['desktop.py','updater.py','Start.cmd','README.txt']:
               p = Path(name)
               s = p.read_bytes()
-              assert b'2.44' in s
-              p.write_bytes(s.replace(b'2.44',b'2.45').replace(b'1.0\xe2\x80\x932.43',b'1.0\xe2\x80\x932.44'))
+              assert b'2.45' in s
+              p.write_bytes(s.replace(b'2.45',b'2.46').replace(b'1.0\xe2\x80\x932.44',b'1.0\xe2\x80\x932.45'))
           PY
           export PYTHONUTF8=1
           ../dist/LootLens/python/python.exe tools/dev_check.py all
@@ -62,11 +62,11 @@ jobs:
           from pathlib import Path
           import zipfile, hashlib, runpy, updater
           base = Path('../dist')
-          out = base/'v2.45'
+          out = base/'v2.46'
           out.mkdir()
           sums = []
           for name in ('Loot-Lens.zip','Loot-Lens-Update.zip'):
-              with zipfile.ZipFile(base/'v2.44'/name) as old, zipfile.ZipFile(out/name,'w',zipfile.ZIP_DEFLATED) as z:
+              with zipfile.ZipFile(base/'v2.45'/name) as old, zipfile.ZipFile(out/name,'w',zipfile.ZIP_DEFLATED) as z:
                   for key in old.namelist():
                       file = key.removeprefix('LootLens/')
                       z.writestr(key,Path(file).read_bytes() if file in updater.FILES else old.read(key))
@@ -88,11 +88,11 @@ jobs:
           root = base/'LootLens'
           old = runpy.run_path(str(root/'updater.py'))
           old['install'](root,(out/name).read_bytes(),digest)
-          assert runpy.run_path(str(root/'updater.py'))['VERSION']=='2.45'
-          (base/'latest.txt').write_text('v2.45\n')
+          assert runpy.run_path(str(root/'updater.py'))['VERSION']=='2.46'
+          (base/'latest.txt').write_text('v2.46\n')
           PY
           (cd ../dist/LootLens && python/python.exe -c "import catalog; assert catalog.prices()['update-check']==123; assert any(row[0]=='update-check' for row in catalog.samples()); catalog.db.close()")
-          (cd ../dist/v2.45 && sha256sum -c SHA256SUMS.txt)
+          (cd ../dist/v2.46 && sha256sum -c SHA256SUMS.txt)
           # Verify native Windows trust and a body-free HEAD on loopback.
           ../dist/LootLens/python/python.exe -u tools/report_tls_smoke.py --app-root ../dist/LootLens
           ../dist/LootLens/python/python.exe tools/desktop_smoke.py --app-root ../dist/LootLens
@@ -109,7 +109,7 @@ jobs:
           do {
             Start-Sleep -Milliseconds 500
             $app = Get-Process -Name pythonw -ErrorAction SilentlyContinue |
-              Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'PoligonLoot 2.45' } |
+              Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'PoligonLoot 2.46' } |
               Select-Object -First 1
           } until ($app -or (Get-Date) -gt $limit)
           if (-not $app) { throw 'The updated desktop did not open' }
@@ -133,9 +133,9 @@ jobs:
             git -C "$folder" config user.email github-actions[bot]@users.noreply.github.com
           done
           git add Start.cmd desktop.py updater.py README.txt
-          git commit -m 'PoligonLoot 2.45'
+          git commit -m 'PoligonLoot 2.46'
           git push origin HEAD:main
-          git -C ../dist add latest.txt v2.45
-          git -C ../dist commit -m 'PoligonLoot 2.45 archives'
+          git -C ../dist add latest.txt v2.46
+          git -C ../dist commit -m 'PoligonLoot 2.46 archives'
           git -C ../dist push origin HEAD:downloads
-          gh release create v2.45 ../dist/v2.45/* --target "$(git rev-parse HEAD)" --title 'PoligonLoot 2.45' --notes 'Исправлено ошибочное количество 1 на светлых карточках. При исходном размере интерфейса сканер различает знак умножения и проценты прочности, проверяет все цифры в рамке предмета. Для обновления перезапустите Start.cmd. Для первой установки скачайте Loot-Lens.zip.' --latest
+          gh release create v2.46 ../dist/v2.46/* --target "$(git rev-parse HEAD)" --title 'PoligonLoot 2.46' --notes 'Улучшено чтение пропущенных многозначных количеств на уменьшенных карточках. Сканер проверяет штрихи цифр и знак умножения после определения предмета. Для обновления перезапустите Start.cmd. Для первой установки скачайте Loot-Lens.zip.' --latest
