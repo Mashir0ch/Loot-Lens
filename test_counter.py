@@ -12,6 +12,28 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_reduced_counter_rejects_a_lone_trailing_digit(self):
+        from unittest.mock import patch
+        from recognition import possible_leading_digit, icon_index, ITEMS
+        from tools.ocr_benchmark import counter
+        with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+            icon = icon_index()[1][data['ids'].tolist().index('lyo4j')]
+        base = Image.fromarray(icon).resize((148,76))
+        base.paste((52,52,52),(95,3,147,19))
+        for q in (5,65,7,47,2,112):
+            card = base.copy()
+            counter(card,q,False)
+            tile = card.resize((124,64))
+            self.assertEqual(bool(possible_leading_digit(np.asarray(tile),64,q%10)),q>=10)
+            if q in (5,65):
+                with patch('recognition.inventory_quantity',return_value=(5,False)):
+                    stacks = scan(tile,{},[])
+                self.assertEqual([(s.name,s.qty) for s in stacks],
+                                 [(ITEMS['lyo4j'],5 if q==5 else None)])
+                with patch('recognition.inventory_quantity',return_value=(1,True)):
+                    stacks = scan(tile,{},[])
+                self.assertEqual(stacks[0].qty,1)
+
     def test_reduced_counter_on_bright_stripe(self):
         from recognition import native_count
         from tools.ocr_benchmark import counter

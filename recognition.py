@@ -1740,6 +1740,49 @@ def half_pitch_counter(tile):
         return value
 
 
+def possible_leading_digit(tile, unit, digit):
+    """Check for a second glyph before trusting a reduced single-digit run.
+
+    Align only on the proposed digit and ×. The slot to their left must
+    independently support both halves of the same glyph at that offset.
+    This is a veto, never a prediction of the hidden digit.
+    """
+    h,w = tile.shape[:2]
+    if not 45<=h<=68 or abs(h-unit)>2 or w<.9*h:
+        return False
+    light = tile[:round(h*.3)].min(2).astype(np.float32)
+    if light[:, -round(h*.36):-round(h*.25)].max()<125:
+        return False
+
+    def edges(patch,ref):
+        rows,cols = patch.shape[-2:]
+        ink = glyph_edges(patch.reshape(len(patch),-1),rows,cols)
+        bank = glyph_edges(ref.reshape(len(patch),ref.shape[1],-1),rows,cols)
+        return np.einsum('ijk,ik->ij',bank,ink)
+
+    marker,last,leading = native_layouts(h,False)[:3]
+    x,y,ref = marker
+    cross = edges(light[y[:,:,None],x[:,None,:]],ref)[:,0]
+    if cross.max()<.70:
+        return False
+    x,y,ref = last
+    scores = edges(light[y[:,:,None],x[:,None,:]],ref)
+    j = (cross+scores[:,digit]).argmax()
+    if cross[j]<.70 or scores[j,digit]<.80 or scores[j].argmax()!=digit:
+        return False
+    x,y,ref = leading
+    patch = light[y[j,:,None],x[j,None,:]][None]
+    refs = ref[j:j+1].reshape(1,10,*patch.shape[-2:])
+    middle = patch.shape[1]//2
+    match = edges(patch,refs)
+    for part in (slice(None,middle),slice(middle,None)):
+        half = patch[:,part]
+        if half.std()<20:
+            return False
+        match = np.minimum(match,edges(half,refs[:,:,part]))
+    return match.max()>=.60
+
+
 def intact_stack_counter(tile,unit):
     """Distinguish a pixel-aligned inventory × from a spurious OCR percent.
 
@@ -3694,6 +3737,9 @@ def scan(image, prices, samples, single=False, grid=None):
                 verified = intact_stack_counter(tile,unit)
                 if verified is not None:
                     qty,durability = verified
+            if (name and not mail and not durability and not checked and qty and 0<qty<10
+                    and possible_leading_digit(tile,unit,qty)):
+                qty = None
             if durability:
                 method += ' · Прочность'
             result.append(Stack(Image.fromarray(tile), name, qty, method, (x,y,w,h), candidates))
