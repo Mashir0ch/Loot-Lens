@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = '2.52'
+VERSION = '2.53'
 REPO = 'Mashir0ch/Loot-Lens'
 ARCHIVE = 'Loot-Lens-Update.zip'
 FILES = ('recognition.py', 'catalog.py', 'desktop.py', 'keys.py', 'README.txt',
