@@ -53,7 +53,7 @@ def digest(value):
     return int.from_bytes(hashlib.sha256(value.encode()).digest()[:8], 'big')
 
 
-def partitions(ids, names, icons):
+def family_roots(ids, names, icons):
     """Keep transitive name, ID and pixel duplicates together across all scenes."""
     parent = list(range(len(names)))
 
@@ -69,8 +69,33 @@ def partitions(ids, names, icons):
             j = first.setdefault(field, i)
             a, b = find(i), find(j)
             parent[max(a,b)] = min(a,b)
-    return ['holdout' if digest('split-v1/' + ids[find(i)]) % 4 == 0 else 'dev'
-            for i in range(len(names))]
+    return [find(i) for i in range(len(names))]
+
+
+def family_ids(ids, names, icons):
+    """Canonical ID independent of input ordering, even for indirect links."""
+    roots = family_roots(ids, names, icons)
+    labels = {}
+    for root,key in zip(roots,ids):
+        labels[root] = min(labels.get(root,key),key)
+    return [labels[root] for root in roots]
+
+
+def partitions(ids, names, icons):
+    # Keep the historical split based on the first member in catalogue order.
+    return ['holdout' if digest('split-v1/' + ids[root]) % 4 == 0 else 'dev'
+            for root in family_roots(ids,names,icons)]
+
+
+def reserve_families(order, families, used, limit=None):
+    selected = []
+    for i in order:
+        if families[i] not in used:
+            used.add(families[i])
+            selected.append(i)
+            if len(selected)==limit:
+                break
+    return selected
 
 
 def originals(roots, icons):
@@ -349,19 +374,10 @@ def stretched_scans(data, indices, limit):
     """Separate full-frame stress set with no reused standard screenshot items."""
     standard = sorted(indices, key=lambda i:digest(f'screen-v1/{i}'))
     titles = sorted(standard, key=lambda i:len(data.aliases[i])==1)
-    used = set()
-
-    def keys(i):
-        return (data.ids[i], rec.norm(data.names[i]), data.icons[i].tobytes())
-
-    for i in standard[:12*7]+titles[:12*3]:
-        used.update(keys(i))
-    order = []
-    for i in sorted(indices,key=lambda i:digest(f'proportions-v1/{data.ids[i]}')):
-        labels = keys(i)
-        if used.isdisjoint(labels):
-            order.append(i)
-            used.update(labels)
+    families = family_ids(data.ids,data.names,data.icons)
+    used = {families[i] for i in standard[:12*7]+titles[:12*3]}
+    pool = sorted(indices,key=lambda i:digest(f'proportions-v1/{data.ids[i]}'))
+    order = reserve_families(pool,families,used)
     for serial in range(min(limit, len(order)//13)):
         for view, offset, count in (('mail',0,6),('inventory',6,7)):
             first = serial*13+offset

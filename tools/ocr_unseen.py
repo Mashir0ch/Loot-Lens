@@ -11,25 +11,14 @@ def controls(data, font, *, square=False):
     pool = [i for i,k in enumerate(data.split) if k=='holdout']
     ordinary = sorted(pool,key=lambda i:bench.digest(f'screen-v1/{i}'))
     titles = sorted(ordinary,key=lambda i:len(data.aliases[i])==1)
-    used = set()
-
-    def keys(i):
-        return (data.ids[i],bench.rec.norm(data.names[i]),data.icons[i].tobytes())
-
-    for i in ordinary[:12*7]+titles[:12*3]:
-        used.update(keys(i))
+    families = bench.family_ids(data.ids,data.names,data.icons)
+    used = {families[i] for i in ordinary[:12*7]+titles[:12*3]}
     batches = [('proportions-v1',8*13),('unseen-v1',12*16)]
     if square:
         batches.append(('square-v1',36))
     for seed,limit in batches:
-        fresh = []
-        for i in sorted(pool,key=lambda i:bench.digest(f'{seed}/{data.ids[i]}')):
-            labels = keys(i)
-            if used.isdisjoint(labels):
-                fresh.append(i)
-                used.update(labels)
-                if len(fresh)==limit:
-                    break
+        order = sorted(pool,key=lambda i:bench.digest(f'{seed}/{data.ids[i]}'))
+        fresh = bench.reserve_families(order,families,used,limit)
         assert len(fresh)==limit
 
     for serial in range(12):

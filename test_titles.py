@@ -5,6 +5,41 @@ from recognition import TitleIndex, number
 
 
 class TitleTest(unittest.TestCase):
+    def test_sparse_prefix_needs_a_complete_title_band(self):
+        from recognition import norm
+        for short,long in [('Сталь','Стальная пластина I'),
+                           ('Стальная пластина I','Стальная пластина II'),
+                           ('Старый кейс 2-го уровня','Старый кейс 2-го уровня 2024')]:
+            index = TitleIndex([short,long])
+            a,b = norm(short),norm(long)
+            def resolve(band,sparse,clipped=False):
+                words = index.title_words(band,sparse,clipped)
+                return index.resolve(words,(short,long),clipped)[0]
+            with self.subTest(short=short):
+                self.assertEqual(resolve([a],[]),short)
+                self.assertEqual(resolve([b],[a]),long)
+                self.assertFalse(resolve([],[a]))
+                self.assertFalse(resolve([a],[a],True))
+                self.assertFalse(resolve([a,b],[]))
+                self.assertFalse(index.resolve([a,b],(short,long))[0])
+
+    def test_short_shared_title_requires_blank_tail(self):
+        from unittest.mock import Mock, patch
+        import numpy as np
+        from recognition import confirmed_word_end
+        tile = np.full((120,118,3),35,np.uint8)
+        names = ('Ловушка','Ловушка на зомби')
+        titles = TitleIndex(names)
+        api = Mock()
+        api.GetTSVText.return_value = '5\t1\t1\t1\t1\t1\t32\t104\t176\t40\t90\tЛовушка'
+        def check():
+            with patch('recognition.read',return_value='Ловушка'):
+                return confirmed_word_end(tile,api,titles,['Ловушка'],
+                                          ['ловушкаа','ловушкар'],names)
+        self.assertEqual(check(),names[0])
+        tile[25:31,58:60] = 215
+        self.assertFalse(check())
+
     def test_latin_retry_needs_complete_ending_and_restores_digit_mode(self):
         from unittest.mock import Mock, patch
         import numpy as np

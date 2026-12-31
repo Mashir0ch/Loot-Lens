@@ -99,6 +99,15 @@ class DesktopTest(unittest.TestCase):
                 caught.exception.close()
             self.assertEqual(len(seen),5)
 
+    def test_probe_distinguishes_head_responses(self):
+        for code,detail in [(404,'Ожидаемый'),(403,'отклонил'),(407,'Прокси'),(503,'ответ на HEAD')]:
+            with self.subTest(code=code), patch.object(self.app,'windows_report',return_value=(code,b'')) as probe:
+                message = self.app.report_probe()
+                probe.assert_called_once_with()
+                self.assertIn(str(code),message)
+                self.assertIn(detail,message)
+                self.assertIn('POST не проверялась',message)
+
     def test_native_report_is_sent_once_and_probe_has_no_body(self):
         import json
         from urllib.error import HTTPError

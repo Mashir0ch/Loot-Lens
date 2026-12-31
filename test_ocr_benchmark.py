@@ -4,10 +4,22 @@ import unittest
 
 import numpy as np
 
-from tools.ocr_benchmark import partitions, scan_stats, score_scan
+from tools.ocr_benchmark import family_ids, reserve_families, partitions, scan_stats, score_scan
 
 
 class BenchmarkTest(unittest.TestCase):
+    def test_reserve_transitive_family_across_series(self):
+        # A and B share a title, B and C share artwork.
+        ids = ['z','b','a','d']
+        names = ['Rune','«Rune»','Other','New']
+        art = np.array([1,2,2,3])
+        families = family_ids(ids,names,art)
+        self.assertEqual(families,['a','a','a','d'])
+        self.assertEqual(family_ids(ids[::-1],names[::-1],art[::-1]),families[::-1])
+        used = set()
+        self.assertEqual(reserve_families([0],families,used),[0])
+        self.assertEqual(reserve_families([2,1,3],families,used),[3])
+
     def test_split_is_transitive(self):
         # Links by ID, normalized name, then identical pixels.
         result = partitions(['i','i','j','k'], ['A','B','«B»','C'], np.array([1,2,3,3]))

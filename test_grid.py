@@ -5,6 +5,47 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_independent_panel_pitch(self):
+        from recognition import inventory_panels, measured_rows, cv
+        for dx,dy,cols,rows,trim in [(60,56,5,4,0),(66,74,6,5,4)]:
+            pad = 10-trim
+            im = np.full((2*pad+rows*dy,2*pad+cols*dx,3),45,np.uint8)
+            im[pad:-pad+1,pad:-pad+1] = 0
+            expected = []
+            for i in range(cols):
+                for j in range(rows):
+                    if (i,j) in ((2,0),(3,2)):
+                        continue
+                    x,y = pad+i*dx,pad+j*dy
+                    w = dx*2 if (i,j)==(1,0) else dx
+                    h = dy*2 if (i,j)==(3,1) else dy
+                    im[y+1:y+h,x+1:x+w] = 34
+                    im[y+12:y+h-10,x+12:x+w-14] = (99,72,40)
+                    im[y+6:y+15,x+w-17:x+w-5] = 220
+                    expected.append((x,y,w,h))
+            panels = list(inventory_panels(im,cv.cvtColor(im,cv.COLOR_RGB2GRAY)))
+            self.assertEqual(len(panels),1)
+            self.assertEqual(sorted(panels[0][0]),sorted(expected))
+            self.assertEqual(panels[0][1],dy)
+        stripes = np.full((260,340,3),42,np.uint8)
+        stripes[10::56] = 0
+        self.assertFalse(list(inventory_panels(stripes,stripes[:,:,0])))
+        support = np.zeros(245)
+        support[[10,66,94,122,178,234]] = 1
+        self.assertIsNone(measured_rows(support,10,234,60))
+        support[[94,234]] = 0
+        self.assertIsNone(measured_rows(support,10,234,60))
+
+    def test_shortlist_maps_are_immutable(self):
+        from recognition import shortlist_maps, icon_shortlist
+        for mail in (False,True):
+            for titled in (False,True):
+                maps = shortlist_maps(mail,titled)
+                self.assertTrue(all(not arr.flags.writeable for arr in maps))
+                _,poses = icon_shortlist(np.zeros((64,64,3),np.uint8),mail,titled)
+                self.assertFalse(np.shares_memory(poses,maps[0]))
+                self.assertTrue(poses.flags.writeable)
+
     def test_reduced_cell_requires_full_grid_slot(self):
         from recognition import complete_small_cell
         shape = (120,168,3)

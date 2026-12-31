@@ -387,7 +387,12 @@ def report_probe():
     """No selection, prices, consent changes or issue creation."""
     try:
         status,_ = windows_report()
-        return f'WinHTTP HEAD /report: HTTP {status}. Ответ получен по HTTPS. Отправка не проверялась.'
+        detail = {
+            404: 'Ожидаемый ответ на HEAD. Сервер доступен по HTTPS.',
+            403: 'Сервер отклонил запрос HEAD.',
+            407: 'Прокси требует входа.',
+        }.get(status,'Получен ответ на HEAD.')
+        return f'WinHTTP HEAD /report: HTTP {status}. {detail} Отправка POST не проверялась.'
     except Exception as exc:
         return report_error(exc)
 

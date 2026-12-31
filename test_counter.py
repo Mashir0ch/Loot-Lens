@@ -12,6 +12,31 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_weak_count_requires_a_whole_run(self):
+        from recognition import complete_weak_count
+        from tools.ocr_benchmark import counter
+        for height in (55,76):
+            for value in range(1,10):
+                pic = Image.new('RGB',(74,76),(33,33,33))
+                counter(pic,value,False)
+                tile = np.asarray(pic.resize((round(height*74/76),height)))
+                with self.subTest(height=height,value=value):
+                    self.assertEqual(complete_weak_count(tile,height,value,value),value)
+        for value,weak in [(119,9),(80,1),(12,2),(65,5)]:
+            pic = Image.new('RGB',(74,76),(33,33,33))
+            counter(pic,value,False)
+            tile = np.asarray(pic)
+            self.assertEqual(complete_weak_count(tile,76,weak,weak),value)
+            self.assertEqual(complete_weak_count(tile[:,:-6],76,weak,weak),weak)
+            self.assertEqual(complete_weak_count(tile[:,50:],76,weak,weak),weak)
+            damaged = tile.copy()
+            damaged[9:16,-10:-4] = 33
+            self.assertEqual(complete_weak_count(damaged,76,weak,weak),weak)
+        for value,weak in [(5,7),(9,1)]:
+            pic = Image.new('RGB',(74,76),(33,33,33))
+            counter(pic,value,False)
+            self.assertIsNone(complete_weak_count(np.asarray(pic),76,weak,weak))
+
     def test_half_pitch_replacement_needs_divider_and_complete_strokes(self):
         from PIL import ImageDraw
         from recognition import half_pitch_counter
