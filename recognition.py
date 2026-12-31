@@ -1727,13 +1727,30 @@ def contrast_native_count(tile,unit):
     return result
 
 
-def half_pitch_counter(tile):
+def half_pitch_counter(tile, *, replacing=False):
     """Check both axes of a possible 2x2 slot before accepting a small run."""
     h,w = tile.shape[:2]
     vertical,horizontal = h/2,w*38/74
     if not 45<=vertical<=68 or abs(vertical-horizontal)>2:
         return
+    if replacing:
+        # A downsampled category divider can lose its absolute brightness.
+        # Require a ridge across the card, clear of the side borders.
+        band = tile[:,w//12:-w//12]
+        rows = slice(round(.135*h),round(.18*h))
+        above = band[rows.start-2:rows.stop-2]
+        below = band[rows.start+2:rows.stop+2]
+        contrast = band[rows].astype(np.int16)-(above.astype(np.int16)+below)/2
+        if (contrast.min(2)>18).mean(1).max()<.7:
+            return
     def at(step):
+        if replacing:
+            # A conflicting reading needs agreement on glyph strokes as
+            # well as luminance, including the cross and leading space.
+            value = native_count(tile,step)
+            if value and native_count(tile,step,edges=True)==value:
+                return value
+            return
         return native_count(tile,step) or contrast_native_count(tile,step)
     value = at(vertical)
     if value and (round(vertical)==round(horizontal) or value==at(horizontal)):
@@ -3813,10 +3830,12 @@ def scan(image, prices, samples, single=False, grid=None):
                 if checked and checked != qty:
                     qty = checked
                     method += ' · По весу'
-            if name and not qty and not mail and not durability and unit>.75*h:
-                # A row of square 2x2 items can look like a single-cell grid
-                # when the category divider fades. Only fill missing counts.
-                qty = half_pitch_counter(tile)
+            if name and not mail and not durability and unit>.75*h:
+                # Only revisit a nonempty count inside a detected panel.
+                if not qty:
+                    qty = half_pitch_counter(tile)
+                elif panels and norm(name) not in GIFT_NAMES:
+                    qty = half_pitch_counter(tile,replacing=True) or qty
             if name and not mail and (not qty or durability):
                 if not qty and 45<=unit<=68:
                     # Measure the pitch again from both sides of this box.

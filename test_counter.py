@@ -12,6 +12,24 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_half_pitch_replacement_needs_divider_and_complete_strokes(self):
+        from PIL import ImageDraw
+        from recognition import half_pitch_counter
+        from tools.ocr_benchmark import counter
+        for cells in (1,2):
+            for qty in (None,5,12,55,56,65,119):
+                pic = Image.new('RGB',(74*cells,76*cells),(35,31,31))
+                if qty:
+                    counter(pic,qty,False)
+                for divider in (False,True):
+                    if divider:
+                        y = round(11.5*cells)
+                        ImageDraw.Draw(pic).line((4,y,pic.width-4,y),'#999999')
+                    tile = np.asarray(pic.resize((99,102)))
+                    expected = qty if cells==2 and divider and qty and qty>=10 else None
+                    with self.subTest(cells=cells,divider=divider,qty=qty):
+                        self.assertEqual(half_pitch_counter(tile,replacing=True),expected)
+
     def test_reduced_counter_rejects_a_lone_trailing_digit(self):
         from unittest.mock import patch
         from recognition import possible_leading_digit, icon_index, ITEMS
