@@ -12,6 +12,36 @@ FIXTURES = Path(__file__).parent / 'tests'
 
 
 class CounterTest(unittest.TestCase):
+    def test_intact_counter_overrides_false_percent_after_identification(self):
+        from unittest.mock import patch
+        from recognition import intact_stack_counter, icon_index, ITEMS
+        from tools.ocr_benchmark import counter
+        with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+            icon = icon_index()[1][data['ids'].tolist().index('lyo4j')]
+        card = Image.fromarray(icon).resize((148,76))
+        card.paste((165,165,165),(99,4,144,19))
+        for q in (1,2,12,27,34,65,80,112):
+            pic = card.copy()
+            counter(pic,q,False)
+            for crop in (0,3):
+                tile = np.asarray(pic)[:, :148-crop]
+                self.assertEqual(intact_stack_counter(tile,76),(q,False))
+        self.assertIsNone(intact_stack_counter(np.asarray(card),76))
+        partial = pic.copy()
+        partial.paste(card.crop((113,11,121,16)),(113,11))
+        self.assertEqual(intact_stack_counter(np.asarray(partial),76),(None,False))
+        pic.paste(card.crop((113,7,121,12)),(113,7))
+        self.assertEqual(intact_stack_counter(np.asarray(pic),76),(None,False))
+        with Image.open(FIXTURES/'slot-labels.png') as sheet:
+            for i in (0,1):
+                self.assertIsNone(intact_stack_counter(np.asarray(sheet)[:,74*i:74*(i+1)],76))
+        # Isolate the last decision from variations in Tesseract versions.
+        counter(card,34,False)
+        with patch('recognition.inventory_quantity',return_value=(1,True)):
+            stacks = scan(card,{},[])
+        self.assertEqual([(s.name,s.qty) for s in stacks],[(ITEMS['lyo4j'],34)])
+        self.assertNotIn('Прочность',stacks[0].source)
+
     def test_small_gift_weight_needs_decimal_and_matching_digit(self):
         from PIL import ImageDraw
         from recognition import confirms_gift_weight

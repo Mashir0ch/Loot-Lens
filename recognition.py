@@ -1704,6 +1704,68 @@ def half_pitch_counter(tile):
         return value
 
 
+def intact_stack_counter(tile,unit):
+    """Distinguish a pixel-aligned inventory × from a spurious OCR percent.
+
+    A confirmed suffix rules out durability even when the number is damaged.
+    Return (None, False) for that conflict, None for no independent evidence.
+    """
+    if not 72<=unit<=80 or tile.shape[0]<19 or tile.shape[1]<40:
+        return
+    # Both diagonal strokes must stand out against their own surroundings.
+    # Search within the tile, allowing a slightly cropped right edge.
+    band = tile[5:19,-15:]
+    light = band.min(2)
+    cross = native_glyphs(False)[-1,:7,:6]>0
+    scores = cv.matchTemplate(light,cross.astype(np.uint8),cv.TM_CCOEFF_NORMED)
+    _,score,_,(x,y) = cv.minMaxLoc(scores)
+    if score<.72 or y<2:
+        return
+    patch = band[y:y+7,x:x+6]
+    # The two diagonal lines may share the middle pixel or touch side by side.
+    mark = cross.copy()
+    mark[3,2] = patch[3,2].min()>=patch[cross].min()
+    if patch[mark].min()<200 or np.ptp(patch[mark])>3 or int(patch[~mark].max())+12>patch[mark].min():
+        return
+    # Match every stroke in the original RGB pixels. The digits can be
+    # darker than the suffix, but must all have the same neutral ink.
+    right,top = tile.shape[1]-15+x-2,5+y-2
+    refs = native_glyphs(False)[:10]>0
+    digits = ''
+    tone = None
+    while right>=7:
+        cell = tile[top:top+9,right-7:right]
+        lower = cell[4:].astype(np.int16)
+        # An empty leading slot must also be clear above the baseline.
+        if (digits and lower.max()<tone-30 and not (cell==tone).all(2).any()
+                and np.abs(np.diff(lower,axis=1)).max()<=18):
+            if not digits.startswith('0'):
+                return int(digits),False
+            break
+        if len(digits)>=6:
+            break
+        if tone is None:
+            neutral = cell[(np.ptp(cell,axis=2)<=1)&(cell.min(2)>=180)]
+            if not len(neutral):
+                break
+            tone = int(np.bincount(neutral[:,0]).argmax())
+        mask = (cell==tone).all(2)
+        matches = np.flatnonzero((refs==mask).all((1,2)))
+        if len(matches)==1:
+            digit = str(matches[0])
+        else:
+            # Flat and rounded terminals occur on the open ends of 3.
+            flat = refs[3].copy()
+            flat[[0,8],0] = True
+            flat[[1,7],0] = False
+            if not np.array_equal(mask,flat):
+                break
+            digit = '3'
+        digits = digit+digits
+        right -= 8
+    return None,False
+
+
 def inventory_quantity(tile,digits,unit,in_panel):
     # The right-aligned counter survives even when a crop omits the grid.
     img = counter_pixels(tile,unit)
@@ -3586,6 +3648,10 @@ def scan(image, prices, samples, single=False, grid=None):
                 # A row of square 2x2 items can look like a single-cell grid
                 # when the category divider fades. Only fill missing counts.
                 qty = half_pitch_counter(tile)
+            if name and not mail and (not qty or durability):
+                verified = intact_stack_counter(tile,unit)
+                if verified is not None:
+                    qty,durability = verified
             if durability:
                 method += ' · Прочность'
             result.append(Stack(Image.fromarray(tile), name, qty, method, (x,y,w,h), candidates))
