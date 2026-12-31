@@ -2477,6 +2477,13 @@ def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, al
             # A fixed aspect ratio may favour a different item. Only accept
             # the flexible fit when it also explains the whole visible tile.
             projected,match,gap = winner(proof)
+            # In inventory a single scale can leave a close runner-up.
+            # Keep the same winner and require a clear gain from fitting
+            # both axes, confirmed independently on the whole visible tile.
+            if (not mail and detail==candidate==projected and score<.94
+                    and fit-quality>=.02 and min(fit,match)>=.975
+                    and min(lead,gap)>=.05 and icon_index()[0].count(candidate)==1):
+                return candidate, ()
             if (quality<.935 and score<.94 and projected==candidate and
                     match>=.965 and gap>=.03):
                 return candidate, ()

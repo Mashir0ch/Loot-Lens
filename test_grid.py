@@ -5,6 +5,36 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_inventory_fit_confirms_close_rigid_winner(self):
+        from PIL import Image
+        from recognition import ITEMS, ROOT, identify_icon
+        from tools.ocr_benchmark import counter
+        with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+            ids,icons = data['ids'].tolist(),data['images']
+        for key,width,size in [('q2wk',74,(61,47)),('4q31n',148,(116,72))]:
+            tile = Image.new('RGB',(width,76),(34,32,31))
+            icon = Image.fromarray(icons[ids.index(key)]).resize(size)
+            tile.paste(icon,((width-size[0])//2,(76-size[1])//2))
+            counter(tile,12,False)
+            with self.subTest(key=key):
+                self.assertEqual(identify_icon(np.asarray(tile))[0],ITEMS[key])
+
+    def test_inventory_close_winner_needs_unique_support(self):
+        from unittest.mock import patch
+        from recognition import identify_icon
+        tile = np.zeros((76,74,3),np.uint8)
+        for labels,projected in [(['A','A'],{'A':.99}), (['A'],{'A':.99,'B':.97}),
+                                 (['A'],{'B':.99})]:
+            def flexible(tile, mail, *, proof):
+                proof.update(projected)
+                return {'A':.995,'B':.8},True
+            with patch('recognition.icon_scores',return_value={}), \
+                    patch('recognition.icon_index',return_value=(labels,None,None)), \
+                    patch('recognition.aspect_check',side_effect=flexible), \
+                    patch('recognition.central_icon_scores',return_value={}):
+                name,_ = identify_icon(tile,aligned={'A':.955,'B':.95})
+                self.assertFalse(name)
+
     def test_reduced_mail_edges_with_unequal_scales(self):
         from PIL import Image
         from recognition import ITEMS, ROOT, identify_icon
