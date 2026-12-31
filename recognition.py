@@ -2308,7 +2308,7 @@ def projection_scores(pic,keys,poses,mail):
     return ranked_icons(keys,match)
 
 
-def aspect_check(tile,mail, *, proof=None):
+def aspect_check(tile,mail, *, proof=None, recover=True):
     """Verify the shortlist by fitting width and height independently.
 
     Align on luminance, then compare edges and RGB separately. A neutral
@@ -2399,6 +2399,27 @@ def aspect_check(tile,mail, *, proof=None):
                  min(edges[best],contrast[best])>=.965)
     if proof is not None and blend[best]>.91:
         proof.update(projection_scores(pic,keys,poses,mail))
+    if (mail and recover and proof and not agreement and best==contrast.argmax()
+            and contrast[best]>=.965 and blend[best]-np.partition(blend,-2)[-2]>=.03):
+        labels = rounded_aliases(int(keys[best]))
+        if len(labels)==1 and icon_index()[0].count(labels[0])==1:
+            projected = proof.get(labels[0],0)
+            rival = max((v for n,v in proof.items() if n!=labels[0]),default=0)
+            if projected>=.965 and projected-rival>=.03:
+                # Match the effective blur in card pixels, including the
+                # prefilter and about half a pixel of resampling. Convert to
+                # reference pixels on each axis without moving the fit.
+                blur = (sigma**2+.48**2+.5**2)**.5
+                adjusted = np.empty_like(gray).reshape(-1,32,32)
+                for dst,src,(_,_,sx,sy) in zip(adjusted,gray.reshape(-1,32,32),poses):
+                    cv.GaussianBlur(src,(0,0),blur/(2*sx),dst,sigmaY=blur/(2*sy))
+                gx,gy = derivatives(adjusted.reshape(-1,32))
+                calibrated = cosine(np.hstack((interior(gx)*mask,interior(gy)*mask)),
+                                    np.hstack((ix*kx,iy*ky)))
+                revised = .50*contrast + .40*calibrated + .10*colour
+                if (best==calibrated.argmax()==revised.argmax() and calibrated[best]>=.965
+                        and revised[best]-np.partition(revised,-2)[-2]>=.03):
+                    return ranked_icons(keys,revised),True
     return ranked_icons(keys,blend),agreement
 
 
@@ -2425,7 +2446,7 @@ def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, al
         # Recheck doubtful matches before giving an unlabelled item a price.
         if not titled and standard and (margin<.03 or (score<.94 and quality<.99)):
             proof = {}
-            checked,_ = aspect_check(tile,mail,proof=proof)
+            checked,_ = aspect_check(tile,mail,proof=proof,recover=False)
             other,fit,lead = winner(checked)
             _,match,_ = winner(proof)
             if ((fit>=.965 and (other!=detail or (lead<.006 and margin>=.03))) or

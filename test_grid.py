@@ -5,6 +5,20 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_reduced_mail_edges_with_unequal_scales(self):
+        from PIL import Image
+        from recognition import ITEMS, ROOT, identify_icon
+        from tools.ocr_benchmark import counter
+        with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+            ids,icons = data['ids'].tolist(),data['images']
+        for key,size in [('ext_wCo7E5shn',(40,32)),('ext_wI4LigL7H',(32,42))]:
+            tile = Image.new('RGB',(74,76),(34,32,31))
+            icon = Image.fromarray(icons[ids.index(key)]).resize(size)
+            tile.paste(icon,((74-size[0])//2,(76-size[1])//2))
+            counter(tile,12,True)
+            with self.subTest(key=key):
+                self.assertEqual(identify_icon(np.asarray(tile),mail=True)[0],ITEMS[key])
+
     def test_amount_on_item_is_not_stack_size(self):
         from unittest.mock import patch
         from recognition import denomination_choices, denomination_index
