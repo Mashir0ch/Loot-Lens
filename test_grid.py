@@ -5,6 +5,33 @@ from recognition import grid_boxes
 
 
 class InventoryGridTest(unittest.TestCase):
+    def test_local_inventory_evidence(self):
+        from PIL import Image
+        from recognition import ITEMS, ROOT, identify_icon
+        from tools.ocr_benchmark import counter
+        with np.load(ROOT/'icons.npz',allow_pickle=False) as data:
+            icon = data['images'][data['ids'].tolist().index('q2wk')]
+        tile = Image.new('RGB',(74,76),(34,32,31))
+        tile.paste(Image.fromarray(icon).resize((61,47)),(7,18))
+        counter(tile,12,False)
+        a,b = ITEMS['q2wk'],ITEMS['7lpwr']
+        # Inject only the close fixed-scale scores. Refit the real sprites.
+        for aligned,expected in [({a:.98,b:.97},a),({a:.98,b:.98},''),
+                                 ({b:.98,a:.97},''),({a:.98,b:.97,'absent':.96},'')]:
+            with self.subTest(aligned=aligned):
+                self.assertEqual(identify_icon(np.asarray(tile),aligned=aligned)[0],expected)
+
+    def test_local_pixels_need_visible_detail(self):
+        from recognition import distinct_pixels
+        target = np.full((128,3),100,np.float32)
+        rival = target.copy()
+        self.assertFalse(distinct_pixels(target,target,rival))
+        rival[:8] = 180
+        self.assertFalse(distinct_pixels(target,target,rival))
+        rival[:48] = 180
+        self.assertTrue(distinct_pixels(target,target,rival))
+        self.assertFalse(distinct_pixels(rival,target,rival))
+
     def test_inventory_fit_confirms_close_rigid_winner(self):
         from PIL import Image
         from recognition import ITEMS, ROOT, identify_icon

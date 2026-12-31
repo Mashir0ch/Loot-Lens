@@ -2281,7 +2281,22 @@ def denomination_choices(name):
     return tuple(dict.fromkeys([name]+alternatives)) if alternatives else ()
 
 
-def projection_scores(pic,keys,poses,mail):
+def distinct_pixels(query, target, rival):
+    """Require visible differences after compensating for overall brightness."""
+    def adjusted(ref):
+        art = ref-33
+        gain = np.sum(art*(query-33))/max(np.sum(art*art),1)
+        return art*np.clip(gain,.7,1.3)+33
+    a,b = adjusted(target),adjusted(rival)
+    visible = np.max(abs(a-b),axis=1)>=24
+    if visible.sum()<32:
+        return False
+    error = np.linalg.norm((query-a)[visible],axis=1)
+    other = np.linalg.norm((query-b)[visible],axis=1)
+    return np.mean(error<other)>=.85 and error.mean()*3<other.mean()
+
+
+def projection_scores(pic,keys,poses,mail,contenders=()):
     """Check the inverse fit in card coordinates, including the outer silhouette."""
     refs = icon_index()[1][keys]
     y,x = np.mgrid[:64,:64].astype(np.float32).reshape(2,-1)
@@ -2300,6 +2315,14 @@ def projection_scores(pic,keys,poses,mail):
     # Avoid wrapping one candidate's pixels into the next.
     ref[abs((y-dy)/ky)>16] = 33
     query = pic.reshape(-1,3)[keep].astype(np.float32)
+    if contenders:
+        # A close rigid runner-up must actually be in the flexible fit.
+        names = icon_index()[0]
+        by_name = {names[k]:r for k,r in zip(keys,ref)}
+        first = contenders[0]
+        if first not in by_name or any(n not in by_name or
+                not distinct_pixels(query,by_name[first],by_name[n]) for n in contenders[1:]):
+            return {}
     def normalize(a):
         a = a-a.mean(axis=-2,keepdims=True)
         return a.reshape(-1,len(x)*3)
@@ -2308,7 +2331,7 @@ def projection_scores(pic,keys,poses,mail):
     return ranked_icons(keys,match)
 
 
-def aspect_check(tile,mail, *, proof=None, recover=True):
+def aspect_check(tile,mail, *, proof=None, recover=True, contenders=()):
     """Verify the shortlist by fitting width and height independently.
 
     Align on luminance, then compare edges and RGB separately. A neutral
@@ -2398,7 +2421,7 @@ def aspect_check(tile,mail, *, proof=None, recover=True):
     agreement = (best==edges.argmax()==contrast.argmax() and
                  min(edges[best],contrast[best])>=.965)
     if proof is not None and blend[best]>.91:
-        proof.update(projection_scores(pic,keys,poses,mail))
+        proof.update(projection_scores(pic,keys,poses,mail,contenders))
     if (mail and recover and proof and not agreement and best==contrast.argmax()
             and contrast[best]>=.965 and blend[best]-np.partition(blend,-2)[-2]>=.03):
         labels = rounded_aliases(int(keys[best]))
@@ -2462,6 +2485,18 @@ def identify_icon(tile, titled=False, mail=False, *, confirmed_counter=False, al
         return full, ()
     if full==detail and quality>=.935 and margin>=.03 and score>=.935 and gap>=.025:
         return full, ()
+    if (not titled and not mail and min(tile.shape[:2])>=60 and score<.94
+            and quality>=.965 and 0<margin<required):
+        # A narrow rigid lead needs local evidence against every close rival.
+        contenders = [detail]+[n for n,v in aligned.items() if n!=detail and quality-v<.03]
+        if len(contenders)>1 and all(icon_index()[0].count(n)==1 for n in contenders):
+            proof = {}
+            fitted,agree = aspect_check(tile,False,proof=proof,contenders=contenders)
+            candidate,fit,lead = winner(fitted)
+            projected,match,gap = winner(proof)
+            if (agree and detail==candidate==projected and min(fit,match)>=.985
+                    and min(lead,gap)>=.03):
+                return detail, ()
     if not titled and aligned and quality<.965 and (score<.94 or full==detail):
         proof = {}
         checked,agreement = aspect_check(tile,mail,proof=proof)
